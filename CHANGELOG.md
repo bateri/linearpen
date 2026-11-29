@@ -4,9 +4,9 @@
 
 ### Fixed
 
-- **The filter's words come back with the list.** After the terminal was restarted with linearpen
-  still running, the list stayed filtered while the filter's field was empty. The field has the
-  words again, and Esc clears them.
+- **The filter no longer looks empty over a filtered list.** After the terminal was restarted with
+  linearpen still running, the list stayed filtered while the filter box was empty. The box shows
+  what you typed again, so you can see it and clear it.
 
 ## [0.8.1] - 2026-11-26
 
