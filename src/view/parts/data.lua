@@ -264,6 +264,13 @@ function data.start()
 			return true
 		end
 		S.boot = boot
+		-- (The groups folded and opened before, where the program ran on while the page began again: the
+		-- page tells them whole with the next one it folds, and would undo them.)
+		if type(boot.closed) == "table" then
+			for key, closed in boot.closed do
+				S.closed[key] = closed
+			end
+		end
 		-- (A width the person left before; the page's width holds it.)
 		if type(boot.panel) == "number" then
 			act.keep_width(boot.panel)

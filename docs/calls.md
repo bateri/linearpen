@@ -62,7 +62,7 @@ has a key and has not begun (listening to the topic `issues` begins it too). Par
 ```json
 { "version": "0.1.0", "key": "file", "problem": null,
   "prefs": { "agent": "codex", "folder": "here", "place": "tab", "status": "keep" },
-  "panel": 560, "github": true }
+  "panel": 560, "github": true, "closed": { "backlog:Backlog": false } }
 ```
 
 `key` says where the key is from: `none` (the page shows Connect), `environment` or `file`.
@@ -85,6 +85,11 @@ request opens in the browser.
 by dragging its edge or with the keys (`panel_width`): a whole number from 200 to 4000, or null where the
 file does not say it, says something else, or is missing or cannot be read. The page holds it between
 what the page's width allows.
+
+`closed` is the groups the person folded (`true`) or opened (`false`), as `view` last set them (empty
+at the program's start: they are not kept when the pen closes). A page that begins again over a
+program that ran on takes them as its own, so that the `closed` it tells next, which replaces what
+the program held, carries them.
 
 ### `connect`
 

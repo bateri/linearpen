@@ -7,6 +7,8 @@
 - **The filter no longer looks empty over a filtered list.** After the terminal was restarted with
   linearpen still running, the list stayed filtered while the filter box was empty. The box shows
   what you typed again, so you can see it and clear it.
+- **Folded groups stay as you left them.** After the terminal was restarted with linearpen still
+  running, folding one group put the others back as they were at first.
 
 ## [0.8.1] - 2026-11-26
 

@@ -2004,6 +2004,32 @@ fn a_page_that_begins_again_on_a_search_has_its_words_and_escape_leaves_it() {
 
 #[test]
 #[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_keeps_the_groups_folded_and_opened_before_it() {
+    let (_linear, session, mut page) = open_lists(WIDE);
+    page.click("row:g:backlog:Backlog")
+        .expect("the head is pressed");
+    page.wait_for(WITHIN, |page| page.says("ACM-352"))
+        .expect("the backlog is open");
+    drop(page);
+    // The page that begins again shows the backlog open, as the program holds it; a group folded in
+    // it is told with the others, not in their place.
+    let mut page = open(&session, WIDE, None, "ACM-352").expect("the page opens again");
+    page.press("left").expect("left");
+    page.wait_for(WITHIN, |page| !page.says("ACM-412"))
+        .expect("the group is folded");
+    page.advance(0.3).expect("a moment");
+    assert!(
+        page.says("ACM-352"),
+        "the backlog is still open: {}",
+        said(&page)
+    );
+    let closed = session.state().view.closed.clone();
+    assert_eq!(closed.get("backlog:Backlog"), Some(&false), "{closed:?}");
+    assert_eq!(closed.get("started:In Progress"), Some(&true), "{closed:?}");
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
 fn a_filter_that_lets_nothing_through_says_so() {
     let (_linear, _session, mut page) = open_lists(WIDE);
     page.press("/").expect("slash");

@@ -37,17 +37,19 @@ struct Boot {
     panel: Option<u32>,
     /// Whether `gh` is there to read the pull requests of an issue with.
     github: bool,
+    /// The groups the person folded (`true`) or opened (`false`), as `view` last set them.
+    closed: HashMap<String, bool>,
 }
 
 fn boot(session: &Session, _: Nothing) -> Result<Boot, Failure> {
-    let (key, problem) = {
+    let (key, problem, closed) = {
         let state = session.state();
         let key = match &state.source {
             None => "none",
             Some(Source::Environment) => "environment",
             Some(Source::File(_)) => "file",
         };
-        (key, state.problem.clone())
+        (key, state.problem.clone(), state.view.closed.clone())
     };
     // A page that opens (again, under `make dev`) numbers its `view` calls from one.
     session.forget_view_order();
@@ -64,6 +66,7 @@ fn boot(session: &Session, _: Nothing) -> Result<Boot, Failure> {
             .as_deref()
             .and_then(|state| prefs::load(state).panel),
         github: session.github_here(),
+        closed,
     })
 }
 
