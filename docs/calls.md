@@ -920,6 +920,10 @@ the lists came, asking failed). The same value `view` answers with.
   `cycle`, `view`, `project`, `label` or `search`) and `listId` its id (null for the person's lists, the
   workspace's and the inbox; the words, for a `search`).
 - `filters`: what the lists are narrowed by in Linear, as `view` set it.
+- `filter`: the words the list shown is narrowed by, as `view` set them. The program holds them while
+  it runs, a page does not: a page that begins again over a program that ran on (the terminal was
+  started anew) puts the words of the first list it is told in its field (those of `listId`, for a
+  `search`), and from there on the words are what it tells with `view`.
 - `listing`: whether the list shown has come: `ready` (a list kept from before, gone to again, is
   ready while Linear is asked for it anew: `refreshing` says so); `loading` (it is being asked for:
   `groups` is empty, and `counts.shown` is 0); or `failed` (Linear could not tell it: `error` says why,

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The filter's words come back with the list.** After the terminal was restarted with linearpen
+  still running, the list stayed filtered while the filter's field was empty. The field has the
+  words again, and Esc clears them.
+
 ## [0.8.1] - 2026-11-26
 
 ### Fixed

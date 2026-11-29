@@ -12,8 +12,28 @@ local data = {}
 -- (Below: the cursor of a line marked read goes to the next unread when the lines say it was.)
 local settle_moving
 
+-- Whether the page has heard the program once.
+local heard = false
+
+-- The first list told says what the program narrows it by. A page that begins again over a program
+-- that ran on (the terminal was started anew) finds it still narrowed by the words typed before: the
+-- field takes them, so that it says why the list is short and Esc takes them off. Once: after it the
+-- words are the page's, and a list told late does not undo what is being typed.
+local function take_words(snapshot)
+	if heard then
+		return
+	end
+	heard = true
+	-- (The words of a search are the search's: the field holds those.)
+	local words = snapshot.scope == "search" and snapshot.listId or snapshot.filter
+	if type(words) == "string" and words ~= "" and act.field_words ~= nil and act.field_words() == "" then
+		act.field_put(words)
+	end
+end
+
 -- Takes a list of the program's (the answer of `view` or a push of the topic).
 local function apply(snapshot)
+	take_words(snapshot)
 	-- Whether the line over the page says Linear is asked for the lists (`page.lua`) as these come.
 	local lit = S.refreshing and S.issues ~= nil and S.issues.listing == "ready"
 	-- An agent that was at work and has stopped is heard: its pane is not this one (`feel.lua`).

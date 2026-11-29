@@ -1941,6 +1941,69 @@ fn the_filter_narrows_the_list_and_escape_takes_it_off() {
 
 #[test]
 #[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_words_the_program_still_narrows_the_list_by() {
+    let (_linear, session, mut page) = open_lists(WIDE);
+    page.press("/").expect("slash");
+    page.type_text("ACM-398").expect("the filter is typed");
+    page.wait_for(WITHIN, |page| page.says("1 of 14") && !page.says("ACM-412"))
+        .unwrap_or_else(|why| panic!("{why:?}: {}", said(&page)));
+    // The terminal is started anew and the program runs on: the page begins again, over the program
+    // that still narrows the list by the words.
+    drop(page);
+    let mut page = open(&session, WIDE, None, "ACM-398").expect("the page opens again");
+    assert!(
+        !page.says("ACM-412"),
+        "the list is narrowed: {}",
+        said(&page)
+    );
+    assert_eq!(
+        page.field("filter/field"),
+        Some("ACM-398"),
+        "the field says what narrows the list: {}",
+        said(&page)
+    );
+    assert!(page.says("1 of 14"), "{}", said(&page));
+    // The words are the page's from there on: a letter typed stays, though the program tells the list
+    // again, and Esc takes them off the field and the list.
+    page.press("/").expect("slash");
+    page.press("backspace").expect("a letter less");
+    page.wait_for(WITHIN, |page| page.says("ACM-396") && page.says("2 of 14"))
+        .unwrap_or_else(|why| panic!("{why:?}: {}", said(&page)));
+    assert_eq!(page.field("filter/field"), Some("ACM-39"));
+    page.press("escape").expect("escape");
+    page.wait_for(WITHIN, |page| page.says("ACM-412") && !page.says(" of 14"))
+        .unwrap_or_else(|why| panic!("the filter is gone: {why:?}: {}", said(&page)));
+    assert_eq!(page.field("filter/field").unwrap_or(""), "");
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_on_a_search_has_its_words_and_escape_leaves_it() {
+    let (_linear, session, mut page) = open_lists(WIDE);
+    type_in_filter(&mut page, "outage report");
+    page.wait_for(WITHIN, |page| page.says("Nothing in My issues matches"))
+        .unwrap_or_else(|why| panic!("the card: {why:?}: {}", said(&page)));
+    page.click("search-all").expect("the button");
+    page.wait_for(WITHIN, |page| page.says("ACM-421"))
+        .unwrap_or_else(|why| panic!("the search comes: {why:?}: {}", said(&page)));
+    drop(page);
+    let mut page = open(&session, WIDE, None, "ACM-421").expect("the page opens again");
+    assert_eq!(
+        page.field("filter/field"),
+        Some("outage report"),
+        "the field has the words searched for: {}",
+        said(&page)
+    );
+    // (The list the search was made from went with the page before: Esc goes to My issues.)
+    page.press("escape").expect("escape");
+    page.wait_for(WITHIN, |page| {
+        page.says("ACM-412") && page.field("filter/field").unwrap_or("").is_empty()
+    })
+    .unwrap_or_else(|why| panic!("My issues, whole: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
 fn a_filter_that_lets_nothing_through_says_so() {
     let (_linear, _session, mut page) = open_lists(WIDE);
     page.press("/").expect("slash");
