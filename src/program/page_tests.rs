@@ -2831,6 +2831,11 @@ pub(crate) struct Hands {
     ls_says: Mutex<Option<String>>,
     /// Why `bateri focus` does not, where a test says it does not (else it does).
     focus_says: Mutex<Option<String>>,
+    /// How many more of `bateri ls` are answered before the ones after them are held, where a test
+    /// holds them (else each is answered as it comes).
+    ls_free: Mutex<Option<usize>>,
+    /// How many of `bateri ls` were answered.
+    ls_answered: Mutex<usize>,
 }
 
 impl Hands {
@@ -2842,7 +2847,25 @@ impl Hands {
             ledger: Mutex::new(None),
             ls_says: Mutex::new(None),
             focus_says: Mutex::new(None),
+            ls_free: Mutex::new(None),
+            ls_answered: Mutex::new(0),
         })
+    }
+
+    /// From now on `bateri ls` is answered `free` times more, and then held until `let_ls_go`: bateri
+    /// is a process, and one asked a second time has not answered when the first has.
+    pub(crate) fn hold_ls_after(&self, free: usize) {
+        *self.ls_free.lock().unwrap() = Some(free);
+    }
+
+    /// `bateri ls` is answered as it comes again, the ones held too.
+    pub(crate) fn let_ls_go(&self) {
+        *self.ls_free.lock().unwrap() = None;
+    }
+
+    /// How many times `bateri ls` has answered.
+    pub(crate) fn ls_answered(&self) -> usize {
+        *self.ls_answered.lock().unwrap()
     }
 
     /// From now on `bateri focus` fails, saying `words`.
@@ -2923,10 +2946,29 @@ impl crate::work::runner::Runner for Hands {
                 }
                 said(true, "", "")
             }
-            ("bateri", Some("ls")) => match self.ls_says.lock().unwrap().clone() {
-                Some(text) => said(true, &text, ""),
-                None => said(true, "", ""),
-            },
+            ("bateri", Some("ls")) => {
+                // (Held for the most of half a minute: a test that forgets to let go is not left
+                // waiting.)
+                for _ in 0..3000 {
+                    {
+                        let mut free = self.ls_free.lock().unwrap();
+                        match *free {
+                            None => break,
+                            Some(0) => {}
+                            Some(left) => {
+                                *free = Some(left - 1);
+                                break;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                *self.ls_answered.lock().unwrap() += 1;
+                match self.ls_says.lock().unwrap().clone() {
+                    Some(text) => said(true, &text, ""),
+                    None => said(true, "", ""),
+                }
+            }
             ("bateri", Some("focus")) => match self.focus_says.lock().unwrap().clone() {
                 Some(words) => said(false, "", &words),
                 None => said(true, "", ""),
@@ -11458,6 +11500,39 @@ fn an_agent_found_stopped_when_the_pen_begins_is_not_heard() {
     page.wait_for(WITHIN, |page| page.bounds("agent-idle:issue-412").is_some())
         .unwrap_or_else(|why| panic!("the mark: {why:?}: {}", said(&page)));
     page.advance(0.5).expect("a moment");
+    assert!(page.sounds().is_empty(), "{:?}", page.sounds().len());
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn an_agent_found_stopped_is_told_stopped_before_its_pane_is_looked_at_and_is_not_heard() {
+    let linear = Canned::new(Mode::Fine);
+    let rig = rig_polling(&linear, true, &["claude"], Duration::from_millis(20));
+    rig.hands.set_ls(&ls_of_p41(60.0));
+    // bateri's list is a process: the one the agents are found in has answered, and the look at their
+    // panes that comes after it has not yet.
+    rig.hands.hold_ls_after(1);
+    let mut page = open(&rig.session, WIDE, None, "ACM-412").expect("the page opens");
+    // The list it was found in says it has been silent: it is told stopped from the first, and is
+    // never told at work and then stopped, which is what is heard.
+    page.wait_for(WITHIN, |page| page.says("Go to Claude"))
+        .unwrap_or_else(|why| panic!("the mark: {why:?}: {}", said(&page)));
+    assert!(
+        page.bounds("agent-idle:issue-412").is_some(),
+        "found stopped, told at work: {}",
+        said(&page)
+    );
+    assert_eq!(rig.hands.ls_answered(), 1, "{:?}", rig.hands.asked());
+    // The look answers, and again: it has stopped still, and nothing is heard.
+    rig.hands.let_ls_go();
+    page.wait_for(WITHIN, |_| rig.hands.ls_answered() >= 3)
+        .unwrap_or_else(|why| panic!("its pane is looked at: {why:?}: {:?}", rig.hands.asked()));
+    page.advance(0.5).expect("a moment");
+    assert!(
+        page.bounds("agent-idle:issue-412").is_some(),
+        "{}",
+        said(&page)
+    );
     assert!(page.sounds().is_empty(), "{:?}", page.sounds().len());
 }
 

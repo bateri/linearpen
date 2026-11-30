@@ -288,7 +288,11 @@ impl State {
     /// watched is left as it is, and an issue that carries a mark keeps it; one that has none takes
     /// the mark of the pane. Where two panes found have the name of one issue, the one started last
     /// has the mark and the other takes it when that one ends, as with two agents given the issue.
-    fn adopt(&mut self, terminals: &[bateri::Terminal]) -> Vec<String> {
+    ///
+    /// A pane the list says has been silent for a while at `now` (seconds since the epoch) is taken
+    /// as stopped from the first: told at work until its pane is looked at, an agent that stopped
+    /// long ago would be heard to stop as the pen begins.
+    fn adopt(&mut self, terminals: &[bateri::Terminal], now: f64) -> Vec<String> {
         let mut ids: HashMap<&str, &str> = HashMap::new();
         let listed = self.lists.iter().flat_map(|lists| {
             std::iter::once(&lists.mine)
@@ -300,22 +304,31 @@ impl State {
         }
         // Held in the order they were started (`at_work`'s): the last one held of an issue is the one
         // whose mark it takes when another ends (`pane_ended`).
-        let mut found: Vec<(String, &'static str, String)> = Vec::new();
+        let mut found: Vec<(String, &'static str, String, bool)> = Vec::new();
         for one in work::at_work(terminals) {
             let Some(id) = ids.get(one.label) else {
                 continue;
             };
             if !self.held.iter().any(|held| held.pane == one.terminal.id) {
-                found.push((one.terminal.id.clone(), one.agent.name(), (*id).to_owned()));
+                let idle = one
+                    .terminal
+                    .output_at
+                    .is_some_and(|at| bateri::idle(at, now));
+                found.push((
+                    one.terminal.id.clone(),
+                    one.agent.name(),
+                    (*id).to_owned(),
+                    idle,
+                ));
             }
         }
         let marked: Vec<String> = self.working.keys().cloned().collect();
-        for (pane, agent, id) in &found {
+        for (pane, agent, id, idle) in &found {
             if !marked.contains(id) {
                 let working = Working {
                     agent,
                     pane: pane.clone(),
-                    idle: false,
+                    idle: *idle,
                 };
                 self.working.insert(id.clone(), working);
             }
@@ -326,7 +339,7 @@ impl State {
                 context: None,
             });
         }
-        found.into_iter().map(|(pane, _, _)| pane).collect()
+        found.into_iter().map(|(pane, _, _, _)| pane).collect()
     }
 
     /// The list of `scope` narrowed by `filters`: the one Linear told last, else the one kept from
@@ -576,6 +589,14 @@ pub fn now_seconds() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// Now, seconds since the epoch and the parts of one: what a pane's last writing is measured from
+/// (`bateri::idle`).
+fn now_since_the_epoch() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -605,7 +626,7 @@ fn find_agents(shared: &Arc<Shared>, panes: &Panes) {
                 if state.closed {
                     return;
                 }
-                let found = state.adopt(&terminals);
+                let found = state.adopt(&terminals, now_since_the_epoch());
                 if !found.is_empty() {
                     shared.changed(&mut state);
                 }
@@ -679,9 +700,7 @@ fn look_at_panes(shared: &Shared, runner: &dyn Runner, every: Duration) {
             }
         }
         let seen = bateri::output_times(runner);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |since| since.as_secs_f64());
+        let now = now_since_the_epoch();
         {
             let mut state = shared.lock();
             let mut changed = false;
@@ -1941,7 +1960,7 @@ mod tests {
             terminal("p12@prod", true, "claude", Some("ACM-a")),
         ];
         // Taken in the order they were started (those that do not say, first).
-        assert_eq!(state.adopt(&terminals), ["p6", "p7", "p42", "p41"]);
+        assert_eq!(state.adopt(&terminals, 0.0), ["p6", "p7", "p42", "p41"]);
         let mark = |state: &State, id: &str| {
             let working = &state.working[id];
             (working.pane.clone(), working.agent)
@@ -1958,7 +1977,7 @@ mod tests {
             .collect();
         assert_eq!(files, [PathBuf::from("/runs/p5/issues.md")]);
         // A second look finds nothing more.
-        assert!(state.adopt(&terminals).is_empty());
+        assert!(state.adopt(&terminals, 0.0).is_empty());
         // The last agent started on a ends: the other has the mark; then it ends too.
         state.pane_ended("p41");
         assert_eq!(mark(&state, "a"), ("p42".to_owned(), "Codex"));
@@ -1994,13 +2013,58 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_found_is_stopped_from_the_first_where_the_list_says_its_pane_has_been_silent() {
+        let now = 1_764_000_000.0;
+        let wrote = |pane: &str, label: &str, ago: Option<f64>| {
+            let mut terminal = terminal(pane, true, "claude", Some(label));
+            terminal.output_at = ago.map(|ago| now - ago);
+            terminal
+        };
+        let idle = |state: &State, id: &str| state.working[id].idle;
+        let (session, _) = holding(vec![]);
+        let mut state = session.state();
+        // This pen started an agent on b, in p5, which is at work.
+        state.working.insert(
+            "b".to_owned(),
+            Working {
+                agent: "Codex",
+                pane: "p5".to_owned(),
+                idle: false,
+            },
+        );
+        state.held.push(Held {
+            pane: "p5".to_owned(),
+            agent: "Codex",
+            ids: vec!["b".to_owned()],
+            context: None,
+        });
+        // The pane found for a has been silent for a minute: stopped, with no look at it yet. Another
+        // found for b, silent for long, does not have b's mark: that one is as it was.
+        let terminals = [
+            wrote("p41", "ACM-a", Some(60.0)),
+            wrote("p43", "ACM-b", Some(600.0)),
+        ];
+        assert_eq!(state.adopt(&terminals, now), ["p41", "p43"]);
+        assert!(idle(&state, "a"));
+        assert!(!idle(&state, "b"));
+        drop(state);
+        // One that wrote a second ago, and one the list tells no time of, are at work.
+        for ago in [Some(1.0), None] {
+            let (session, _) = holding(vec![]);
+            let mut state = session.state();
+            state.adopt(&[wrote("p41", "ACM-a", ago)], now);
+            assert!(!idle(&state, "a"), "{ago:?}");
+        }
+    }
+
+    #[test]
     fn a_pane_found_as_it_was_made_is_held_once_with_its_file() {
         let (session, _) = holding(vec![]);
         let bateri = Arc::new(Running::default());
         let session = session.with_work(Setup::default(), Arc::clone(&bateri) as Arc<dyn Runner>);
         session
             .state()
-            .adopt(&[terminal("p41", true, "claude", Some("ACM-a"))]);
+            .adopt(&[terminal("p41", true, "claude", Some("ACM-a"))], 0.0);
         session.watch(
             &["a".to_owned()],
             "Claude",

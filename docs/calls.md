@@ -1016,4 +1016,6 @@ the lists came, asking failed). The same value `view` answers with.
   last), and of each tab its `id` and `label`. Where the list cannot be read, has no such terminal,
   or the terminal has no time that is a number, `idle` is false: the look only says the agent has
   stopped and never takes the mark away, which goes when the pane ends. `idle` goes back to false
-  when the pane writes again.
+  when the pane writes again. A pane found in bateri's list is told with the `idle` that list says of
+  it, from the first telling: an agent that had stopped before the pen found it is never told at work
+  and then stopped (which is what the page sounds for).
