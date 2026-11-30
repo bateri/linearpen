@@ -428,6 +428,13 @@ impl State {
         self.refresh_wanted
     }
 
+    /// How many times what is held here has changed: what is told of it carries the number, so that
+    /// of two tellings the page knows the later one.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Lets go of the teams and what each offers, and of the issues opened, so that the next
     /// question of each asks Linear again.
     pub fn forget_kept(&mut self) {

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pencere_drive::headless::{Error, Headless, InProcess};
+use pencere_drive::headless::{Error, Headless, InProcess, Peer};
 
 use crate::linear::transport::Reply;
 use crate::linear::{Error as LinearError, Key, Transport};
@@ -1644,6 +1644,19 @@ fn open_as(
     reduce_motion: bool,
 ) -> Result<Page, Error> {
     let program = InProcess::new(options(session, &Arc::new(Mutex::new(None))));
+    open_on(program, size, fonts, ready, patience, reduce_motion)
+}
+
+/// The page on `program` (the handlers of a session, or what stands between the page and them), at
+/// `size`, until it says `ready`.
+fn open_on<P: Peer>(
+    program: P,
+    size: (f32, f32),
+    fonts: Option<&pencere_drive::shot::Fonts>,
+    ready: &str,
+    patience: Option<Duration>,
+    reduce_motion: bool,
+) -> Result<Headless<P>, Error> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |since| since.as_secs_f64());
@@ -1665,6 +1678,87 @@ fn open_as(
     page.wait_for(WITHIN, |page| page.says(ready))?;
     page.advance(0.3)?;
     Ok(page)
+}
+
+/// The program of a page with one answer told late: the answer of the page's next `view` that names a
+/// list is kept back until the topic has told that list as it came, and goes to the page right after
+/// it. The call and the topic are answered on threads of their own, and a machine under load tells
+/// them in this order now and again; here it is every time.
+struct Late {
+    program: InProcess,
+    /// The next `view` that names a list is the one whose answer is kept back.
+    waits: bool,
+    /// The number of that call, once the page made it.
+    call: Option<u64>,
+    /// Its answer, until the list has gone to the page.
+    kept: Option<String>,
+    /// The topic told the list as it came, after the call was made.
+    came: bool,
+    /// The answer went to the page, after the list.
+    told: bool,
+}
+
+impl Late {
+    fn new(program: InProcess) -> Self {
+        Self {
+            program,
+            waits: false,
+            call: None,
+            kept: None,
+            came: false,
+            told: false,
+        }
+    }
+}
+
+impl Peer for Late {
+    fn opened(&mut self) {
+        self.program.opened();
+    }
+
+    fn heard(&mut self, message: &str) {
+        if self.waits
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+            && value["call"]["method"] == "view"
+            && value["call"]["params"]["list"].is_object()
+        {
+            self.waits = false;
+            self.call = value["call"]["id"].as_u64();
+        }
+        self.program.heard(message);
+    }
+
+    fn said(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for text in self.program.said() {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            if self.call.is_some() && value["response"]["id"].as_u64() == self.call {
+                self.kept = Some(text);
+            } else {
+                self.came |= self.call.is_some() && value["push"]["value"]["listing"] == "ready";
+                out.push(text);
+            }
+            if self.came
+                && let Some(answer) = self.kept.take()
+            {
+                out.push(answer);
+                self.told = true;
+            }
+        }
+        out
+    }
+
+    fn busy(&mut self) -> bool {
+        self.program.busy()
+    }
+
+    fn wait(&mut self, within: Duration) {
+        self.program.wait(within);
+    }
+
+    fn closed(&mut self) -> Option<String> {
+        self.program.closed()
+    }
 }
 
 /// The entry of the page as a terminal draws it whose kit has no picker (one older than it): the
@@ -11122,6 +11216,37 @@ fn the_inbox_tab_has_a_dot_while_the_inbox_has_anything_unread_and_it_goes_as_it
     page.wait_for(WITHIN, |page| !lit(page))
         .unwrap_or_else(|why| panic!("the dot goes: {why:?}: {}", said(&page)));
     assert_eq!(page.bounds("tabs"), tabs);
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn an_answer_of_view_told_after_the_list_it_asked_for_came_does_not_put_the_list_away() {
+    let linear = Canned::new(Mode::Fine);
+    let session = session_over(&linear, Some("lin_api_test"), None);
+    let program = Late::new(InProcess::new(options(
+        &session,
+        &Arc::new(Mutex::new(None)),
+    )));
+    let mut page = open_on(program, WHOLE, None, "ACM-412", None, false).expect("the page opens");
+    let words = |page: &Headless<Late>| page.words().join("|");
+    // The inbox is gone to while Linear does not answer: the call's answer says it is on its way, and
+    // is kept back.
+    linear.set(Mode::Held);
+    page.peer_mut().waits = true;
+    page.press("3").expect("3");
+    page.wait_for(WITHIN, |page| page.bounds("list-coming").is_some())
+        .unwrap_or_else(|why| panic!("the inbox is on its way: {why:?}: {}", words(&page)));
+    // Linear answers: the topic tells the inbox, and only then does the answer from before it reach
+    // the page. The inbox stays.
+    linear.set(Mode::Fine);
+    page.wait_for(WITHIN, |page| page.peer().told)
+        .unwrap_or_else(|why| panic!("the answer is told late: {why:?}: {}", words(&page)));
+    page.advance(0.3).expect("a moment");
+    assert!(
+        page.bounds("row:i:issue-412").is_some() && page.bounds("list-coming").is_none(),
+        "{}",
+        words(&page)
+    );
 }
 
 #[test]

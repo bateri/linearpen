@@ -31,8 +31,32 @@ local function take_words(snapshot)
 	end
 end
 
--- Takes a list of the program's (the answer of `view` or a push of the topic).
+-- The `generation` of the last list taken: nil until one that carries it is. (Of this page only, and
+-- never kept past it: a program begun again counts from the start.)
+local taken = nil
+
+-- Whether `snapshot` was told before one the page has taken. The answer of `view` and the pushes of the
+-- topic come from threads of their own in the program, and may reach the page out of their order: each
+-- carries how many times what the program holds had changed (`generation`), and the lower is the older.
+-- One that carries none (a program before the number) is taken as it comes.
+local function older(snapshot)
+	local generation = snapshot.generation
+	if type(generation) ~= "number" then
+		return false
+	end
+	if taken ~= nil and generation < taken then
+		return true
+	end
+	taken = generation
+	return false
+end
+
+-- Takes a list of the program's (the answer of `view` or a push of the topic), unless the page has
+-- taken a later one: the list that came is not put away by an answer from before it. Whether it took it.
 local function apply(snapshot)
+	if older(snapshot) then
+		return false
+	end
 	take_words(snapshot)
 	-- Whether the line over the page says Linear is asked for the lists (`page.lua`) as these come.
 	local lit = S.refreshing and S.issues ~= nil and S.issues.listing == "ready"
@@ -64,6 +88,7 @@ local function apply(snapshot)
 	if act.sync_filters ~= nil then
 		act.sync_filters()
 	end
+	return true
 end
 
 -- Tells the program what the page looks at (`list`: `{ kind, id }`, `filters`, `filter`, `closed`). `after`, where there is one, is
@@ -244,7 +269,10 @@ end
 local function listen()
 	b.subscribe("issues", {}, function(told)
 		local before = S.refused
-		apply(told)
+		-- (One from before what the page holds says nothing of the key either.)
+		if not apply(told) then
+			return kit.take(true)
+		end
 		S.refused = told.error ~= nil and told.error.kind == "refused" and not told.loaded
 		if S.refused and not before then
 			ask_for_key()

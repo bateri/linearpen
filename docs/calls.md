@@ -182,7 +182,9 @@ optional (`{}` asks for the list as it is). Params:
   the same time and may be told out of their order: a member (`list`, `filters`, `filter` or `closed`) that a
   call with a higher `seq` has set is left as it is. A call with no `seq` is taken as the latest.
 
-Answer: the **list** (below).
+Answer: the **list** (below), as the program holds it once the call has set what it sets. The answer
+and the pushes of the topic are told on threads of their own, so an answer can reach the page after a
+push that was told later than it: the list's `generation` says which of two is the later.
 
 ### `filter_options`
 
@@ -886,7 +888,7 @@ the lists came, asking failed). The same value `view` answers with.
 
 ```json
 {
-  "loaded": true, "refreshing": false, "error": null,
+  "generation": 42, "loaded": true, "refreshing": false, "error": null,
   "scope": "mine", "listId": null, "listing": "ready", "filter": "", "matched": 12,
   "filters": { "status": [], "priority": [], "assignee": [], "labels": [], "project": [] },
   "counts": { "mine": 14, "mineCut": false, "shown": 14, "shownCut": false },
@@ -917,6 +919,14 @@ the lists came, asking failed). The same value `view` answers with.
 }
 ```
 
+- `generation`: how many times what the program holds had changed when this list was told, a whole
+  number that only grows while the program runs. The page keeps the highest it has taken and lets go
+  of a list told with a lower one, whether it is an answer of `view` or a push: without it, an answer
+  that said the list was on its way, reaching the page after the push that brought the list, put the
+  list away until something else changed. Two lists with the same number are the same telling, and
+  either is taken. A number and not a time: two tellings can be of one moment of the clock. A page
+  takes a list that carries none (a program from before it) as it comes, and a page from before it
+  does not read it.
 - `loaded` is false until the first answer of Linear comes; `error` then is why it has not come
   (`{ "kind", "message" }`, the kinds of the errors above). With `loaded` the lists are the last that
   came, and an `error` says that the last asking failed.

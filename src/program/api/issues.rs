@@ -380,6 +380,10 @@ pub struct WorkingMessage {
 
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
+    /// How many times what the program holds had changed when this was told: `view` answers and the
+    /// topic pushes on threads of their own, and the page lets go of one told with a lower number
+    /// than one it has taken.
+    pub generation: u64,
     /// There are lists to show (the first answer of Linear has come).
     pub loaded: bool,
     /// Linear is being asked now.
@@ -626,6 +630,7 @@ pub fn snapshot(state: &State) -> Snapshot {
             .collect(),
     };
     Snapshot {
+        generation: state.generation(),
         loaded: state.lists.is_some(),
         refreshing: state.refreshing,
         error: state.error.as_ref().map(|error| ErrorMessage {
@@ -705,6 +710,43 @@ pub fn topic(options: Options, session: &Arc<Session>) -> Options {
 mod tests {
     use super::*;
     use crate::linear::types::fixture_issue;
+
+    /// A transport that is never asked: the session holds no key.
+    struct Never;
+
+    impl crate::linear::Transport for Never {
+        fn post(
+            &self,
+            _: &crate::linear::Key,
+            _: &str,
+        ) -> Result<crate::linear::transport::Reply, crate::linear::Error> {
+            Err(crate::linear::Error::Unreachable("not asked".to_owned()))
+        }
+    }
+
+    #[test]
+    fn what_is_told_after_a_change_carries_a_higher_generation_than_what_was_told_before_it() {
+        let session = Session::new(
+            Arc::new(Never),
+            crate::state::Paths {
+                config: None,
+                state: None,
+            },
+            None,
+            Duration::from_secs(3600),
+        );
+        // Told twice with nothing changed between: the same telling.
+        let before = snapshot(&session.state());
+        assert_eq!(snapshot(&session.state()).generation, before.generation);
+        // The page goes to another list: what is told from then on is later than what was told before,
+        // on whichever thread it is told.
+        session.set_view(None, Some(Scope::All), None, None, None);
+        let after = snapshot(&session.state());
+        assert!(after.generation > before.generation);
+        assert_eq!((before.scope, after.scope), ("mine", "all"));
+        let told = serde_json::to_value(&after).expect("JSON");
+        assert_eq!(told["generation"], after.generation);
+    }
 
     #[test]
     fn a_projects_lateness_and_the_years_of_its_days_are_the_persons_day_s() {
