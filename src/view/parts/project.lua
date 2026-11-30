@@ -142,7 +142,7 @@ function project.show_issues()
 	end
 	lists.remember("project", row.id, row.name)
 	-- (The words the projects were filtered by are theirs: they come back with them.)
-	J.back = { id = row.id, words = act.field_words ~= nil and act.field_words() or "" }
+	J.back = { id = row.id, name = row.name, words = act.field_words ~= nil and act.field_words() or "" }
 	J.open = nil
 	if act.field_clear ~= nil then
 		act.field_clear()
@@ -159,6 +159,20 @@ act.list_going = function(going)
 	end
 	if going.kind ~= "projects" then
 		J.returning = nil
+	end
+end
+
+-- Where Esc goes from the issues of a project gone to from the projects (`{ id, name, words }`), or nil;
+-- and the place put back as it was left, where the page began again there (`memory.lua`): the list has
+-- the name the project had in the projects, which the catalog need not hold.
+function project.back()
+	return J.back
+end
+
+function project.put_back(was)
+	J.back = was
+	if was.name ~= nil and was.name ~= "" then
+		lists.remember("project", was.id, was.name)
 	end
 end
 

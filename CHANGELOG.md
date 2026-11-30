@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- **linearpen stays as you left it when the terminal restarts.** After an update, the issue you had open,
+  the line you were on, the way back from a search or from a project's issues, and what you had written
+  and not sent are where you left them.
+
 ### Fixed
 
 - **The filter no longer looks empty over a filtered list.** After the terminal was restarted with

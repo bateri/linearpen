@@ -19,7 +19,7 @@ local HEAD = SIZE.row + SIZE.group_gap
 -- are further along than the first of their kind.
 -- `moves` counts the times the person put the cursor somewhere (a key, a press), not the times a new list
 -- moved it; `seen` is the scope and the filter the lines were last made for.
-local L = { items = {}, tops = { 0 }, at = {}, late = {}, cursor = nil, cursor_group = nil, marks = {}, moves = 0, seen = nil }
+local L = { items = {}, tops = { 0 }, at = {}, late = {}, cursor = nil, cursor_group = nil, marks = {}, moves = 0, seen = nil, hold = nil }
 list.state = L
 
 -- The height of the line at the end of a list that Linear has more of than the program takes.
@@ -58,6 +58,17 @@ local function neighbour(old_items, old_at, key, at)
 		end
 	end
 	return nil
+end
+
+-- The cursor goes to the line `key` once the list has it (the line the cursor was left on).
+function list.hold(key)
+	L.hold = key
+end
+
+-- The key of the line the cursor is on, or the one it is to go to (where a list has not come to have it),
+-- or nil.
+function list.cursor_key()
+	return L.hold or L.cursor
 end
 
 -- The state of the issue of `item`, a line of the list: its own where the line says it (the inbox's
@@ -122,6 +133,16 @@ function list.load(snapshot)
 		if index ~= nil then
 			virtual.reveal(ID, index, #L.items, SIZE.row, 0, L.tops)
 		end
+	end
+	-- The line the cursor was left on, when the page began anew: where it is in the first list that has come,
+	-- else the cursor is where a new list puts it. (Not a move of the person's.)
+	if L.hold ~= nil and snapshot.listing ~= "loading" then
+		local index = L.at[L.hold]
+		if index ~= nil then
+			L.cursor = L.hold
+			virtual.reveal(ID, index, #L.items, SIZE.row, 0, L.tops)
+		end
+		L.hold = nil
 	end
 	local found = L.items[L.at[L.cursor] or 0]
 	L.cursor_group = found and found.group.key or nil

@@ -71,6 +71,26 @@ function comment.keep()
 	C.drafts[id] = words
 end
 
+-- The words written and not posted, by the issue they are of (what the editor holds and what was kept),
+-- for the page to leave with its program (`memory.lua`): not those of a comment on its way, which are
+-- Linear's once it says so.
+function comment.words()
+	comment.keep()
+	local out = {}
+	for id, words in C.drafts do
+		if trimmed(words) ~= "" and not C.sending[id] then
+			out[id] = words
+		end
+	end
+	return out
+end
+
+-- The words of the issue `id` as they were left, put back: the editor has them when the issue is open
+-- and the field is made.
+function comment.put(id, words)
+	C.drafts[id] = words
+end
+
 -- The editor was just made: the words kept of its issue are put in it, with the caret after them. The
 -- reply, or nil.
 function comment.ready(event)

@@ -82,16 +82,6 @@ fn open_with(
     description: &str,
     first_comment: &str,
 ) -> Result<Pictured, Error> {
-    open_with_patience(size, fonts, description, first_comment, None)
-}
-
-fn open_with_patience(
-    size: (f32, f32),
-    fonts: Option<&Fonts>,
-    description: &str,
-    first_comment: &str,
-    patience: Option<std::time::Duration>,
-) -> Result<Pictured, Error> {
     let linear = Canned::new(Mode::Fine);
     linear.set_detail(
         "issue-412",
@@ -108,7 +98,7 @@ fn open_with_patience(
     let session = session_over(&linear, Some("lin_api_test"), None);
     let terminal = Arc::new(Double::default());
     session.pictures.using(terminal.clone());
-    let mut page = crate::page_tests::open_patiently(&session, size, fonts, "ACM-412", patience)?;
+    let mut page = crate::page_tests::open(&session, size, fonts, "ACM-412")?;
     // The terminal's names for the bytes the program attaches: the page draws by them.
     for bytes in [double::the_picture(), double::pdf(3)] {
         let name = page.attach(&bytes);
@@ -1293,14 +1283,14 @@ fn esc_is_written_once_where_the_comment_or_the_description_tray_has_it_and_clos
 /// program's answer: a step that tells it something while an answer is owed comes back `Slow`, and
 /// the answer is still owed.
 fn opened_in_a_hurry() -> Pictured {
-    let mut rig = open_with_patience(
+    let mut rig = open_with(
         WIDE,
         None,
         &description(),
         &format!("Here is what the customer sees: ![reply]({REPLY})"),
-        Some(crate::page_tests::HURRIED),
     )
     .expect("the page opens");
+    rig.page.set_patience(crate::page_tests::HURRIED);
     open_the_issue(&mut rig.page);
     wait_bounds(&mut rig.page, "pic:3");
     rig.page.advance(0.4).expect("a moment");

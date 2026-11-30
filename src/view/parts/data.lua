@@ -1,6 +1,7 @@
 -- What the program tells and what the page asks of it (docs/calls.md): the key, the list, the view.
 
 local feel = require("./feel")
+local kept = require("../lib/kept")
 local kit = require("../lib/kit")
 local list = require("./list")
 local values = require("./values")
@@ -284,8 +285,22 @@ local function listen()
 	end)
 end
 
--- Boots: what the program knows of the key, and then the lists.
-function data.start()
+-- Boots: what the program knows of the key, and what the page left for itself, are asked at once, and the
+-- lists are listened to when both have come: what was left is put back before the first list is told, and
+-- nothing a person could do before the answers comes to be written over by it (the page is a boot screen
+-- until then). `restore(was, failed)` puts what was left back and says what to draw.
+function data.start(restore)
+	local left, failed, answered = nil, false, false
+	-- (Each answer asks: the one that comes second finds both here.)
+	local function begin()
+		if S.boot == nil or not answered or S.remembered then
+			return nil
+		end
+		S.remembered = true
+		local reply = restore(left, failed)
+		listen()
+		return reply
+	end
 	kit.call("boot", {}, function(boot, err)
 		if err then
 			S.boot_error = err.message or err.code
@@ -308,8 +323,11 @@ function data.start()
 		if not S.has_key then
 			ask_for_key()
 		end
-		listen()
-		return true
+		return begin() or true
+	end)
+	kept.read(function(was, after_failure)
+		left, failed, answered = was, after_failure, true
+		return kit.take(begin() or true)
 	end)
 end
 

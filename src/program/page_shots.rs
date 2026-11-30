@@ -21,8 +21,7 @@ use crate::page_pictures::{
 };
 use crate::page_tests::{
     Canned, Gh, HURRIED, Mode, PANE, Page, close_picker, cursor, go_to_projects, ls_of_p41, open,
-    open_patiently, pressable, rig, rig_polling, session_over, session_with_gh, turn,
-    with_my_comment,
+    pressable, rig, rig_polling, session_over, session_with_gh, turn, with_my_comment,
 };
 
 /// A page as large as a terminal pane on a laptop.
@@ -165,7 +164,8 @@ fn the_pictures_of_the_docs() -> Result<(), Error> {
             let linear = Canned::new(Mode::Fine);
             let gh = Gh::new(mode);
             let session = session_with_gh(&linear, &gh);
-            let mut page = open_patiently(&session, size, Some(fonts), "ACM-412", Some(HURRIED))?;
+            let mut page = open(&session, size, Some(fonts), "ACM-412")?;
+            page.set_patience(HURRIED);
             page.press("enter")?;
             page.wait_for(Duration::from_secs(20), |page| {
                 page.bounds("pull:1").is_some()

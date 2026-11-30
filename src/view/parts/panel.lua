@@ -35,13 +35,15 @@ local panel = {}
 -- `pin` is set while a change of the issue is on its way or has just been made: the issue stays open
 -- (it may have left the list) until the cursor is moved by the person (`{ id, moves }`). `near` is
 -- the id of an issue the person came to from the one that was open, which the list does not hold.
+-- `restoring` is the issue left open that is being asked for, where the list has no line of it
+-- (`panel.restore`: `{ n, id, pull }`).
 -- `serial` numbers the menu of the neighbours (a pick of an older one is not one).
 -- `room` is the points the text of an issue has across, as it was drawn last (the pictures of the text
 -- are no wider).
 -- (`width` is what the person sized what stands beside the list to, or nil: `panel.width`. `pull` is the
 -- pull request shown in the place of the issue, or nil: `{ issue, url, number, title, repository,
 -- status, data, error, serial }`.)
-local P = { open = nil, kept = {}, asked = {}, told = {}, again = nil, pin = nil, near = nil, serial = 0, room = 400, width = nil, pull = nil, linked = 0 }
+local P = { open = nil, kept = {}, asked = {}, told = {}, again = nil, pin = nil, near = nil, serial = 0, room = 400, width = nil, pull = nil, linked = 0, restoring = nil }
 panel.state = P
 
 -- The box that scrolls: the description and the comments.
@@ -876,6 +878,27 @@ function panel.open_near(id)
 	return true
 end
 
+-- Shows `result`, the issue as `issue` tells it, beside the list where the list has no line of it: it
+-- stays until the cursor is moved by the person, as the issue of a neighbour does.
+local function open_apart(result, at)
+	if P.open ~= nil and P.open.id ~= result.id then
+		let_go_of_pull()
+	end
+	kit.scroll_to(SCROLL, 0)
+	P.open = {
+		id = result.id,
+		identifier = result.identifier,
+		title = result.title,
+		priority = "none",
+		labels = {},
+		state = { name = result.state.name, kind = result.state.kind },
+		late = false,
+	}
+	keep(result.id, result, at)
+	P.pin = { id = result.id, moves = list.moves() }
+	P.near = result.id
+end
+
 -- Opens the issue a link is of, by its identifier (`ACM-412`). Where a line of the list holds it, the
 -- cursor goes to it and the issue opens as a press on the line opens it; else Linear is asked for it, and
 -- it is read beside the list until the cursor is moved by the person, as a neighbour is. Where the person
@@ -911,25 +934,81 @@ function panel.open_link(identifier, opening)
 			panel.show(line)
 			return true
 		end
-		if P.open ~= nil and P.open.id ~= result.id then
-			let_go_of_pull()
-		end
-		kit.scroll_to(SCROLL, 0)
-		P.open = {
-			id = result.id,
-			identifier = result.identifier,
-			title = result.title,
-			priority = "none",
-			labels = {},
-			state = { name = result.state.name, kind = result.state.kind },
-			late = false,
-		}
-		keep(result.id, result, at)
-		P.pin = { id = result.id, moves = list.moves() }
-		P.near = result.id
+		open_apart(result, at)
 		return true
 	end)
 	return true
+end
+
+-- What the page leaves of the issue open when the terminal starts it again: its id (and where it is
+-- shown in the place of the issue, the pull request that is), or nil. Not what Linear told of it.
+function panel.where()
+	if P.open == nil then
+		-- (An issue that was left open is being asked for: it is still the one left.)
+		local asking = P.restoring
+		return asking ~= nil and { id = asking.id, pull = asking.pull } or nil
+	end
+	local pull = panel.pull_open() and P.pull or nil
+	return {
+		id = P.open.id,
+		pull = pull ~= nil and { url = pull.url, number = pull.number, title = pull.title } or nil,
+	}
+end
+
+-- Shows the pull request `where` (`{ url, number, title }`) in the place of the issue `id`, as it was left,
+-- where `gh` is there to read it with. The program is asked for it: nothing is sent anywhere.
+local function put_pull(id, where)
+	if where == nil or S.boot == nil or S.boot.github ~= true then
+		return
+	end
+	local repository = string.match(where.url, "^https://github%.com/([^/]+/[^/]+)/pull/")
+	if repository == nil or P.open == nil or P.open.id ~= id then
+		return
+	end
+	P.pull = {
+		issue = id,
+		url = where.url,
+		number = where.number,
+		title = where.title,
+		repository = repository,
+	}
+	ask_pull()
+end
+
+-- Opens again the issue `id` that was open when the page began anew, with the pull request that was shown
+-- in its place. Where a line of the list holds it, it opens as a press on the line opens it, and stays open
+-- if the cursor is elsewhere; else Linear is asked for it, and it is read beside the list until the cursor
+-- is moved by the person. Where there is no such issue (it is gone, or the program cannot tell), nothing
+-- opens and nothing is said.
+function panel.restore(id, where)
+	local item = list.item(id)
+	if item ~= nil then
+		panel.show(item)
+		local at = list.current()
+		if at == nil or at.key ~= item.key then
+			P.pin = { id = id, moves = list.moves() }
+		end
+		put_pull(id, where)
+		return
+	end
+	P.linked += 1
+	local n, moves, at = P.linked, list.moves(), lists_at()
+	P.restoring = { n = n, id = id, pull = where }
+	kit.call("issue", { id = id }, function(result, err)
+		if P.restoring ~= nil and P.restoring.n == n then
+			P.restoring = nil
+		end
+		if n ~= P.linked or err or type(result) ~= "table" or result.id ~= id then
+			return true
+		end
+		-- (Where the person went to another line, or opened an issue, while it was asked: not over that.)
+		if P.open ~= nil or list.moves() ~= moves then
+			return true
+		end
+		open_apart(result, at)
+		put_pull(id, where)
+		return true
+	end)
 end
 
 -- The issues the open one has as parts and as ties, in the order it tells them: its neighbours but the

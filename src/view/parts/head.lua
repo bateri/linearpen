@@ -71,6 +71,16 @@ function head.search()
 	return head.leave()
 end
 
+-- The list the search was made from (`{ kind, id }`), or nil; and the list put back as it was left, where
+-- the page began again over a search (`memory.lua`).
+function head.before()
+	return before
+end
+
+function head.put_before(was)
+	before = was
+end
+
 -- Leaves the search for the list that was before it, and empties the field. The reply.
 function head.leave_search()
 	local go = before or { kind = "mine" }

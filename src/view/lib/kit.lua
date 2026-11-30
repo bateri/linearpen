@@ -26,6 +26,9 @@ local S = {
 	-- What `boot` said, and why there is none.
 	boot = nil,
 	boot_error = nil,
+	-- What the page left for itself (`parts/memory.lua`) is put back, and `boot` was said: the page is a
+	-- screen a person can use only after both.
+	remembered = false,
 	-- What the topic `issues` last said (`docs/calls.md`), and which list the person is looking at.
 	issues = nil,
 	scope = "mine",
@@ -46,6 +49,8 @@ local SIZES = SIZE
 -- --- What the page does is gathered into one reply ----------------------------------------------
 
 local gathered = nil
+-- What is told as a way into the page is done, before its reply is made (`at_end`).
+local ending = nil
 
 local function gather(reply)
 	gathered = b.merge(gathered, reply)
@@ -53,6 +58,9 @@ end
 
 -- The reply of a way into the page: `reply` with what was gathered.
 local function take(reply)
+	if ending ~= nil then
+		reply = b.merge(reply, ending())
+	end
 	local out = gathered
 	gathered = nil
 	return b.merge(out, reply)
@@ -210,6 +218,11 @@ return {
 	has = has,
 	gather = gather,
 	take = take,
+	-- `fn` is told as every way into the page is done (an event, an answer, a message of a topic), before
+	-- its reply is made, and may add to it: what the page leaves with its program.
+	at_end = function(fn)
+		ending = fn
+	end,
 	call = call,
 	icon = icon,
 	zoom = zoom,

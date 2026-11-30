@@ -77,6 +77,25 @@ local function prompt_words()
 	return b.layout.editor_text(name, 1, length + 1) or ""
 end
 
+-- The words written for the agent and the issue they are for, `{ issue, words }`, for the page to leave
+-- with its program (`memory.lua`): nil where there are none, or a start with them is on its way.
+function work.words()
+	if W.words_of == nil or W.starting then
+		return nil
+	end
+	local words = prompt_words()
+	if trimmed(words) == "" then
+		return nil
+	end
+	return { issue = W.words_of, words = words }
+end
+
+-- The words for the agent of the issue `issue` as they were left, put back: the form has them when it is
+-- opened for that issue.
+function work.put(issue, words)
+	W.words, W.words_of = words, issue
+end
+
 -- Whether the keyboard is in the editor of the words for the agent (where the arrows move the caret and
 -- choose nothing).
 function work.typing()

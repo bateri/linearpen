@@ -188,6 +188,29 @@ local function begin()
 	N.error = nil
 end
 
+-- The words of the draft, `{ title, about }`, for the page to leave with its program (`memory.lua`): nil
+-- where there are none, or the draft is on its way.
+function new.words()
+	if not N.live or N.creating then
+		return nil
+	end
+	local title, about = N.title.value, about_words()
+	if trimmed(title) == "" and trimmed(about) == "" then
+		return nil
+	end
+	return { title = title, about = about }
+end
+
+-- The words as they were left, put back in the draft, which is begun if there is none: the form is not
+-- opened, and has them when it is.
+function new.put(title, about)
+	if not N.live then
+		begin()
+	end
+	N.title.value = title
+	N.about, N.restoring = about, false
+end
+
 -- Opens the form, on the draft there is or a new one. The reply that gives the keyboard to the title.
 function new.show()
 	if N.open then

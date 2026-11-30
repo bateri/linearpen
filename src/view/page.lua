@@ -18,6 +18,7 @@ local head = require("./parts/head")
 local help = require("./parts/help")
 local list = require("./parts/list")
 local lists = require("./parts/lists")
+local memory = require("./parts/memory")
 local new = require("./parts/new")
 local palette = require("./parts/palette")
 local picker = require("./parts/picker")
@@ -406,11 +407,11 @@ end
 
 -- --- Which screen -----------------------------------------------------------------------------------
 
--- What the page shows: "boot" until the program answers, "connect" where there is no key (or Linear
--- refused the one there is, before any list came), "loading" until the first list, "failed" where it
--- could not come, "list" otherwise.
+-- What the page shows: "boot" until the program answers and what the page left for itself has come and is put
+-- back, "connect" where there is no key (or Linear refused the one there is, before any list came), "loading"
+-- until the first list, "failed" where it could not come, "list" otherwise.
 local function screen()
-	if S.boot == nil then
+	if S.boot == nil or not S.remembered then
 		return "boot"
 	end
 	local snapshot = S.issues
@@ -1444,7 +1445,8 @@ end
 
 -- --- Starting -----------------------------------------------------------------------------------------------
 
-data.start()
+kit.at_end(memory.leave)
+data.start(memory.restore)
 
 return {
 	render = render,

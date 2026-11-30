@@ -30,8 +30,9 @@ pub(crate) const PANE: (f32, f32) = (600.0, 330.0);
 pub(crate) const WITHIN: Duration = Duration::from_secs(20);
 
 /// How long a page waits for the program where it is told something while the program owes an
-/// answer (a step then comes back `Error::Slow`, and the answer is still owed). The host's patience is
-/// the opening's too: a busy machine took longer than a second and a half to open a page.
+/// answer (a step then comes back `Error::Slow`, and the answer is still owed). A test that wants it
+/// opens the page with the patience every test has (a busy machine took longer than a second and a
+/// half to open one) and then takes this one (`Headless::set_patience`).
 pub(crate) const HURRIED: Duration = Duration::from_secs(4);
 
 pub(crate) type Page = Headless<InProcess>;
@@ -125,17 +126,9 @@ impl crate::work::runner::Runner for Gh {
 
 /// The page over the lists of the fixtures with `gh` as `gh` has it.
 pub(crate) fn open_with_gh(gh: &Arc<Gh>) -> (Arc<Canned>, Page) {
-    open_with_gh_patiently(gh, None)
-}
-
-/// The same, with the time the page waits for the program's answers given (`open_patiently`).
-pub(crate) fn open_with_gh_patiently(
-    gh: &Arc<Gh>,
-    patience: Option<Duration>,
-) -> (Arc<Canned>, Page) {
     let linear = Canned::new(Mode::Fine);
     let session = session_with_gh(&linear, gh);
-    let page = open_patiently(&session, WIDE, None, "ACM-412", patience).expect("the page opens");
+    let page = open(&session, WIDE, None, "ACM-412").expect("the page opens");
     (linear, page)
 }
 
@@ -276,6 +269,8 @@ pub(crate) struct Canned {
     marking_refused: Mutex<bool>,
     /// Whether `Issue` is held (after it is written down) until a test lets it go.
     issue_holds: Mutex<bool>,
+    /// The ids of the issues that are gone from Linear: not in a list, and `Issue` says there is none.
+    gone: Mutex<std::collections::HashSet<String>>,
 }
 
 /// What the storage was sent: the address, the headers and the bytes.
@@ -379,7 +374,13 @@ impl Canned {
             projects: Mutex::new(None),
             marking_refused: Mutex::new(false),
             issue_holds: Mutex::new(false),
+            gone: Mutex::new(std::collections::HashSet::new()),
         })
+    }
+
+    /// From now on the issue `id` is gone from Linear: no list has it, and `Issue` tells there is none.
+    pub(crate) fn remove(&self, id: &str) {
+        self.gone.lock().unwrap().insert(id.to_owned());
     }
 
     /// From now on a team has more issues than the pen takes (500).
@@ -618,6 +619,9 @@ impl Canned {
     /// canceled, or (in the list of the person's own) given to someone else.
     fn shown(&self, node: &serde_json::Value, mine: bool) -> Option<serde_json::Value> {
         let id = node["id"].as_str()?;
+        if self.gone.lock().unwrap().contains(id) {
+            return None;
+        }
         let edited = self.edits.lock().unwrap().contains_key(id)
             || self.teams_of.lock().unwrap().contains_key(id);
         if !edited {
@@ -1386,6 +1390,9 @@ impl Transport for Canned {
                         None => id.to_owned(),
                     };
                     let id = id.as_str();
+                    if self.gone.lock().unwrap().contains(id) {
+                        return reply(200, r#"{"data":{"issue":null}}"#);
+                    }
                     // (Held for the most of half a minute: a test that forgets to let go is not left
                     // waiting.)
                     for _ in 0..3000 {
@@ -1618,33 +1625,19 @@ pub(crate) fn open(
     fonts: Option<&pencere_drive::shot::Fonts>,
     ready: &str,
 ) -> Result<Page, Error> {
-    open_patiently(session, size, fonts, ready, None)
+    open_as(session, size, fonts, ready, false)
 }
 
-/// `open`, with the time the page waits for the program's answer (a step that tells the page something
-/// settles it, and waits for the answers the program owes) given: a short one lets a test do something
-/// while an answer is still owed, and the step that told the page is then `Error::Slow`.
-pub(crate) fn open_patiently(
-    session: &Arc<Session>,
-    size: (f32, f32),
-    fonts: Option<&pencere_drive::shot::Fonts>,
-    ready: &str,
-    patience: Option<Duration>,
-) -> Result<Page, Error> {
-    open_as(session, size, fonts, ready, patience, false)
-}
-
-/// `open_patiently`, for a person who asked for less motion where `reduce_motion`.
+/// `open`, for a person who asked for less motion where `reduce_motion`.
 fn open_as(
     session: &Arc<Session>,
     size: (f32, f32),
     fonts: Option<&pencere_drive::shot::Fonts>,
     ready: &str,
-    patience: Option<Duration>,
     reduce_motion: bool,
 ) -> Result<Page, Error> {
     let program = InProcess::new(options(session, &Arc::new(Mutex::new(None))));
-    open_on(program, size, fonts, ready, patience, reduce_motion)
+    open_on(program, size, fonts, ready, reduce_motion)
 }
 
 /// The page on `program` (the handlers of a session, or what stands between the page and them), at
@@ -1654,7 +1647,6 @@ fn open_on<P: Peer>(
     size: (f32, f32),
     fonts: Option<&pencere_drive::shot::Fonts>,
     ready: &str,
-    patience: Option<Duration>,
     reduce_motion: bool,
 ) -> Result<Headless<P>, Error> {
     let now = std::time::SystemTime::now()
@@ -1670,9 +1662,6 @@ fn open_on<P: Peer>(
         ));
     if let Some(fonts) = fonts {
         opening = opening.measure(fonts.clone()).scale(2.0);
-    }
-    if let Some(patience) = patience {
-        opening = opening.patience(patience);
     }
     let mut page = opening.reduce_motion(reduce_motion).peer(program).open()?;
     page.wait_for(WITHIN, |page| page.says(ready))?;
@@ -1830,6 +1819,49 @@ pub(crate) fn open_lists(size: (f32, f32)) -> (Arc<Canned>, Arc<Session>, Page) 
     (linear, session, page)
 }
 
+// --- A page that starts again ---------------------------------------------------------------------------
+//
+// The terminal may start the page anew while the program runs on (it was updated, the pane moved to
+// another computer). The page begins with nothing, and the program's library gives it back what it left
+// (`src/view/parts/memory.lua`) and the program what it holds itself. These start it again as a terminal
+// does, on the `InProcess` the page ran on: a new one would be a new conversation, which holds nothing.
+
+/// The view is over, and says why.
+fn over(result: Result<(), Error>, why: &str) {
+    assert!(
+        matches!(&result, Err(Error::Closed(said)) if said.contains(why)),
+        "{result:?}"
+    );
+}
+
+/// The terminal starts the view again while the program runs on, and the page is made anew on that program
+/// until it says `ready`.
+pub(crate) fn start_anew(page: Page, ready: &str) -> Page {
+    start_anew_at(page, WIDE, ready)
+}
+
+/// The same in a page of `size`.
+fn start_anew_at(mut page: Page, size: (f32, f32), ready: &str) -> Page {
+    assert!(page.peer_mut().restart(), "the view was shown");
+    over(
+        page.wait_for(WITHIN, |_| false),
+        "the terminal started the view again",
+    );
+    open_on(page.into_peer(), size, None, ready, false)
+        .unwrap_or_else(|why| panic!("the page again, until {ready:?}: {why:?}"))
+}
+
+/// The same where the page failed and the program shows it again: the page is told so.
+fn start_anew_after_failure(mut page: Page, ready: &str) -> Page {
+    assert!(
+        page.peer_mut().restart_after_failure(),
+        "the view was shown"
+    );
+    over(page.wait_for(WITHIN, |_| false), "the page failed");
+    open_on(page.into_peer(), WIDE, None, ready, false)
+        .unwrap_or_else(|why| panic!("the page again, until {ready:?}: {why:?}"))
+}
+
 /// The words of the page, one string.
 /// From now on ACM-412 has a third comment, the person's own (Ada's), after the fixture's two: the one
 /// an edit of a comment is of.
@@ -1851,12 +1883,12 @@ pub(crate) fn with_my_comment(linear: &Canned) {
     );
 }
 
-pub(crate) fn said(page: &Page) -> String {
+pub(crate) fn said<P: Peer>(page: &Headless<P>) -> String {
     page.words().join("|")
 }
 
 /// What the line the cursor is on says to a screen reader, or an empty string.
-pub(crate) fn cursor(page: &Page) -> String {
+pub(crate) fn cursor<P: Peer>(page: &Headless<P>) -> String {
     // (A tab of the head is selected too: it is the list shown, not the line the cursor is on.)
     page.outline()
         .accessible
@@ -1867,7 +1899,7 @@ pub(crate) fn cursor(page: &Page) -> String {
 }
 
 /// Waits until the cursor is on a line that says `words`.
-pub(crate) fn cursor_on(page: &mut Page, words: &str) {
+pub(crate) fn cursor_on<P: Peer>(page: &mut Headless<P>, words: &str) {
     page.wait_for(WITHIN, |page| cursor(page).contains(words))
         .unwrap_or_else(|why| {
             panic!(
@@ -2047,15 +2079,14 @@ fn the_filter_narrows_the_list_and_escape_takes_it_off() {
 #[test]
 #[ignore = "opens the kit's interpreter: make test-page"]
 fn a_page_that_begins_again_has_the_words_the_program_still_narrows_the_list_by() {
-    let (_linear, session, mut page) = open_lists(WIDE);
+    let (_linear, _session, mut page) = open_lists(WIDE);
     page.press("/").expect("slash");
     page.type_text("ACM-398").expect("the filter is typed");
     page.wait_for(WITHIN, |page| page.says("1 of 14") && !page.says("ACM-412"))
         .unwrap_or_else(|why| panic!("{why:?}: {}", said(&page)));
     // The terminal is started anew and the program runs on: the page begins again, over the program
     // that still narrows the list by the words.
-    drop(page);
-    let mut page = open(&session, WIDE, None, "ACM-398").expect("the page opens again");
+    let mut page = start_anew(page, "ACM-398");
     assert!(
         !page.says("ACM-412"),
         "the list is narrowed: {}",
@@ -2084,22 +2115,21 @@ fn a_page_that_begins_again_has_the_words_the_program_still_narrows_the_list_by(
 #[test]
 #[ignore = "opens the kit's interpreter: make test-page"]
 fn a_page_that_begins_again_on_a_search_has_its_words_and_escape_leaves_it() {
-    let (_linear, session, mut page) = open_lists(WIDE);
+    let (_linear, _session, mut page) = open_lists(WIDE);
     type_in_filter(&mut page, "outage report");
     page.wait_for(WITHIN, |page| page.says("Nothing in My issues matches"))
         .unwrap_or_else(|why| panic!("the card: {why:?}: {}", said(&page)));
     page.click("search-all").expect("the button");
     page.wait_for(WITHIN, |page| page.says("ACM-421"))
         .unwrap_or_else(|why| panic!("the search comes: {why:?}: {}", said(&page)));
-    drop(page);
-    let mut page = open(&session, WIDE, None, "ACM-421").expect("the page opens again");
+    let mut page = start_anew(page, "ACM-421");
     assert_eq!(
         page.field("filter/field"),
         Some("outage report"),
         "the field has the words searched for: {}",
         said(&page)
     );
-    // (The list the search was made from went with the page before: Esc goes to My issues.)
+    // (The search was made from My issues: Esc goes back to it.)
     page.press("escape").expect("escape");
     page.wait_for(WITHIN, |page| {
         page.says("ACM-412") && page.field("filter/field").unwrap_or("").is_empty()
@@ -2115,10 +2145,12 @@ fn a_page_that_begins_again_keeps_the_groups_folded_and_opened_before_it() {
         .expect("the head is pressed");
     page.wait_for(WITHIN, |page| page.says("ACM-352"))
         .expect("the backlog is open");
-    drop(page);
     // The page that begins again shows the backlog open, as the program holds it; a group folded in
     // it is told with the others, not in their place.
-    let mut page = open(&session, WIDE, None, "ACM-352").expect("the page opens again");
+    let mut page = start_anew(page, "ACM-352");
+    // (The cursor is on the head of the backlog, where it was left: it goes to the first group's.)
+    page.press("home").expect("home");
+    cursor_on(&mut page, "In Progress");
     page.press("left").expect("left");
     page.wait_for(WITHIN, |page| !page.says("ACM-412"))
         .expect("the group is folded");
@@ -2131,6 +2163,547 @@ fn a_page_that_begins_again_keeps_the_groups_folded_and_opened_before_it() {
     let closed = session.state().view.closed.clone();
     assert_eq!(closed.get("backlog:Backlog"), Some(&false), "{closed:?}");
     assert_eq!(closed.get("started:In Progress"), Some(&true), "{closed:?}");
+}
+
+/// Whether the issue `identifier` is the one open beside the list.
+fn issue_open<P: Peer>(page: &Headless<P>, identifier: &str) -> bool {
+    page.bounds("panel-close").is_some()
+        && page.words_in("side").iter().any(|word| word == identifier)
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_issue_that_was_open_and_the_cursor_where_it_was() {
+    let (_linear, _session, mut page) = open_lists(WIDE);
+    // The cursor is not on the first line, and the issue of its line is open beside the list.
+    page.press("down").expect("down");
+    page.press("down").expect("down");
+    cursor_on(&mut page, "ACM-405");
+    open_the_issue_under_the_cursor(&mut page);
+    assert!(issue_open(&page, "ACM-405"), "{}", said(&page));
+    let mut page = start_anew(page, "ACM-405");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-405"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    cursor_on(&mut page, "ACM-405");
+    // It is the person's from there: the cursor goes on, and the issue open follows it.
+    page.press("down").expect("down");
+    cursor_on(&mut page, "ACM-377");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-377"))
+        .unwrap_or_else(|why| panic!("the issue follows: {why:?}: {}", said(&page)));
+    // And the next time too.
+    let mut page = start_anew(page, "ACM-377");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-377"))
+        .unwrap_or_else(|why| panic!("the next one: {why:?}: {}", said(&page)));
+    cursor_on(&mut page, "ACM-377");
+    // Closed, it stays closed.
+    page.press("escape").expect("escape");
+    page.wait_for(WITHIN, |page| page.bounds("panel-close").is_none())
+        .expect("the issue is closed");
+    let page = start_anew(page, "ACM-377");
+    assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_on_a_search_goes_back_from_it_to_the_list_the_search_was_made_from() {
+    let (linear, _session, mut page) = open_lists(WIDE);
+    // The search is made from All issues, not from the list a page begins with.
+    page.press("2").expect("2");
+    page.wait_for(WITHIN, |page| page.says("ACM-417"))
+        .unwrap_or_else(|why| panic!("All issues: {why:?}: {}", said(&page)));
+    type_in_filter(&mut page, "outage report");
+    page.wait_for(WITHIN, |page| page.says("Nothing in All issues matches"))
+        .unwrap_or_else(|why| panic!("the card: {why:?}: {}", said(&page)));
+    page.click("search-all").expect("the button");
+    page.wait_for(WITHIN, |_| linear.times("SearchIssues") == 1)
+        .unwrap_or_else(|why| panic!("the search is asked: {why:?}: {}", said(&page)));
+    list_button_says(&mut page, "Search");
+    let mut page = start_anew(page, "ACM-421");
+    list_button_says(&mut page, "Search");
+    assert_eq!(page.field("filter/field"), Some("outage report"));
+    // Esc leaves the search for the list it was made from, All issues, and not for My issues.
+    page.press("escape").expect("escape");
+    list_button_says(&mut page, "All issues");
+    page.wait_for(WITHIN, |page| {
+        page.says("ACM-417") && page.field("filter/field").unwrap_or("").is_empty()
+    })
+    .unwrap_or_else(|why| panic!("All issues, whole: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_on_the_issues_of_a_project_goes_back_from_them_to_the_project() {
+    let (_linear, _session, mut page) = open_lists(WIDE);
+    go_to_projects(&mut page);
+    // The words the projects are narrowed by are theirs, and come back with them.
+    page.press("/").expect("/");
+    page.type_text("Bill").expect("the words");
+    page.wait_for(WITHIN, |page| !page.says("Public API limits"))
+        .unwrap_or_else(|why| panic!("the others go: {why:?}: {}", said(&page)));
+    page.click("row:p:p-billing")
+        .expect("the project is pressed");
+    page.wait_for(WITHIN, |page| page.bounds("project-close").is_some())
+        .unwrap_or_else(|why| panic!("the project opens: {why:?}: {}", said(&page)));
+    page.press("shift+i").expect("shift+i");
+    list_button_says(&mut page, "Billing v2");
+    page.wait_for(WITHIN, |page| page.says("back to projects"))
+        .unwrap_or_else(|why| panic!("the line of keys says Esc: {why:?}: {}", said(&page)));
+    let mut page = start_anew(page, "back to projects");
+    list_button_says(&mut page, "Billing v2");
+    // Esc: the projects again, the project beside them, and the words they were narrowed by.
+    page.press("escape").expect("escape");
+    list_button_says(&mut page, "Projects");
+    page.wait_for(WITHIN, |page| page.bounds("project-close").is_some())
+        .unwrap_or_else(|why| panic!("the project is beside them: {why:?}: {}", said(&page)));
+    assert!(
+        page.words_in("side")
+            .iter()
+            .any(|word| word == "Billing v2"),
+        "{:?}",
+        page.words_in("side")
+    );
+    assert_eq!(page.field("filter/field"), Some("Bill"));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_project_that_was_open_beside_the_projects() {
+    let (_linear, _session, mut page) = open_lists(WIDE);
+    go_to_projects(&mut page);
+    page.press("down").expect("down");
+    page.press("enter").expect("enter");
+    page.wait_for(WITHIN, |page| page.bounds("project-close").is_some())
+        .unwrap_or_else(|why| panic!("the project opens: {why:?}: {}", said(&page)));
+    let mut page = start_anew(page, "Billing v2");
+    page.wait_for(WITHIN, |page| {
+        page.bounds("project-close").is_some()
+            && page
+                .words_in("side")
+                .iter()
+                .any(|word| word == "Billing v2")
+    })
+    .unwrap_or_else(|why| panic!("the project is open again: {why:?}: {}", said(&page)));
+    // What the program tells of it is asked for again, and nothing is sent anywhere.
+    page.wait_for(WITHIN, |page| page.says("On track"))
+        .unwrap_or_else(|why| panic!("its health: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_words_written_and_not_sent_where_the_person_opens_them() {
+    let (linear, _session, mut page) = open_lists(WIDE);
+    // A new issue is begun: its title and its description.
+    open_new(&mut page);
+    page.type_text("Keep this").expect("the title");
+    page.press("enter").expect("enter");
+    page.type_text("and this").expect("the description");
+    page.press("escape").expect("escape");
+    page.wait_for(WITHIN, |page| page.bounds("new-create").is_none())
+        .unwrap_or_else(|why| panic!("the form is put away: {why:?}: {}", said(&page)));
+    // A comment is begun on the issue of another line.
+    page.press("down").expect("down");
+    page.press("down").expect("down");
+    cursor_on(&mut page, "ACM-405");
+    open_the_issue_under_the_cursor(&mut page);
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-405")).is_some()
+    })
+    .unwrap_or_else(|why| panic!("the field is there: {why:?}: {}", said(&page)));
+    page.press("shift+m").expect("shift and m");
+    page.wait_for(WITHIN, |page| typing_in(page, &comment_editor("issue-405")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.type_text("Half a thought").expect("the words");
+    // The words stand still for a moment, and the terminal starts the page again.
+    page.advance(1.0).expect("the words stand still");
+    let mut page = start_anew(page, "ACM-405");
+    // The forms are not open: what the person has not asked for is not shown.
+    assert!(page.bounds("new-create").is_none(), "{}", said(&page));
+    // The issue is open again, and has the comment when the person goes to it.
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-405"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-405")).as_deref() == Some("Half a thought")
+    })
+    .unwrap_or_else(|why| panic!("the comment: {why:?}: {}", said(&page)));
+    // The form of the new issue has what was written when it is opened.
+    open_new(&mut page);
+    assert_eq!(page.field("new-title/field"), Some("Keep this"));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text("new-about1").as_deref() == Some("and this")
+    })
+    .unwrap_or_else(|why| panic!("the description: {why:?}: {}", said(&page)));
+    // Nothing was sent by putting them back.
+    page.advance(0.5).expect("a moment");
+    assert!(linear.commented().is_empty());
+    assert!(linear.created().is_empty());
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_comment_that_was_sent_is_not_put_back_when_the_page_begins_again() {
+    let (linear, _session, mut page) = open_lists(WIDE);
+    open_the_controls(&mut page);
+    page.press("shift+m").expect("shift and m");
+    page.wait_for(WITHIN, |page| typing_in(page, &comment_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.type_text("Sent already").expect("the words");
+    page.wait_for(WITHIN, |page| pressable(page, "comment-send"))
+        .unwrap_or_else(|why| panic!("Comment can be pressed: {why:?}: {}", said(&page)));
+    page.press("mod+enter").expect("command and enter");
+    page.wait_for(WITHIN, |_| linear.commented().len() == 1)
+        .unwrap_or_else(|why| panic!("one comment is sent: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text("comment-issue-412-1").as_deref() == Some("")
+    })
+    .unwrap_or_else(|why| panic!("the field is empty: {why:?}: {}", said(&page)));
+    // The terminal starts the page again before a word could stand still: what Linear has is not back.
+    let mut page = start_anew(page, "ACM-412");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-412")).as_deref() == Some("")
+    })
+    .unwrap_or_else(|why| panic!("the field is empty: {why:?}: {}", said(&page)));
+    assert_eq!(linear.commented().len(), 1);
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_shown_again_after_it_failed_has_the_words_and_not_the_places_and_neither_does_the_next() {
+    let (_linear, _session, mut page) = open_lists(WIDE);
+    page.press("down").expect("down");
+    page.press("down").expect("down");
+    cursor_on(&mut page, "ACM-405");
+    open_the_issue_under_the_cursor(&mut page);
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-405")).is_some()
+    })
+    .unwrap_or_else(|why| panic!("the field is there: {why:?}: {}", said(&page)));
+    page.press("shift+m").expect("shift and m");
+    page.wait_for(WITHIN, |page| typing_in(page, &comment_editor("issue-405")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.type_text("Half a thought").expect("the words");
+    page.advance(1.0).expect("the words stand still");
+    // The page failed and the program shows it again: the places are not back (they may be what failed),
+    // the words are.
+    let mut page = start_anew_after_failure(page, "ACM-412");
+    page.advance(0.5).expect("a moment");
+    assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+    cursor_on(&mut page, "ACM-412");
+    // And what it left is no place either: the next time the page begins it has the words, and not the
+    // places.
+    let mut page = start_anew(page, "ACM-412");
+    page.advance(0.5).expect("a moment");
+    assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+    cursor_on(&mut page, "ACM-412");
+    // The words are where the person opens them.
+    page.press("down").expect("down");
+    page.press("down").expect("down");
+    cursor_on(&mut page, "ACM-405");
+    open_the_issue_under_the_cursor(&mut page);
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-405")).as_deref() == Some("Half a thought")
+    })
+    .unwrap_or_else(|why| panic!("the words: {why:?}: {}", said(&page)));
+}
+
+/// A program that answers what a page asks it for that it left (`pencere.kept`) with a value of the
+/// test's own, and is the handlers of the session in all else: what a page left that the program no
+/// longer has the things of, or that is made of what the page never makes.
+struct Left {
+    program: InProcess,
+    value: serde_json::Value,
+    call: Option<u64>,
+    /// Whether the question for what the page left is kept until the test lets it go (`let_go`).
+    holding: bool,
+    held: Vec<String>,
+    /// Whether the page has asked to hear a topic (the lists), which it does only when it begins.
+    listening: bool,
+}
+
+impl Left {
+    /// The program answers what it held.
+    fn let_go(&mut self) {
+        self.holding = false;
+        for message in std::mem::take(&mut self.held) {
+            self.program.heard(&message);
+        }
+    }
+}
+
+impl Peer for Left {
+    fn opened(&mut self) {
+        self.program.opened();
+    }
+
+    fn heard(&mut self, message: &str) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+            && value.get("subscribe").is_some()
+        {
+            self.listening = true;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
+            && value["call"]["method"] == "pencere.kept"
+        {
+            self.call = value["call"]["id"].as_u64();
+            if self.holding {
+                self.held.push(message.to_owned());
+                return;
+            }
+        }
+        self.program.heard(message);
+    }
+
+    fn said(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for text in self.program.said() {
+            let mut value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            if self.call.is_some() && value["response"]["id"].as_u64() == self.call {
+                value["response"]["result"] = serde_json::json!({ "value": self.value });
+                out.push(value.to_string());
+            } else {
+                out.push(text);
+            }
+        }
+        out
+    }
+
+    fn busy(&mut self) -> bool {
+        self.program.busy()
+    }
+
+    fn wait(&mut self, within: Duration) {
+        self.program.wait(within);
+    }
+
+    fn closed(&mut self) -> Option<String> {
+        self.program.closed()
+    }
+}
+
+/// The page over the fixtures, which was left `value` by the page before it.
+fn open_left(
+    linear: &Arc<Canned>,
+    value: serde_json::Value,
+    ready: &str,
+) -> Result<Headless<Left>, Error> {
+    let session = session_over(linear, Some("lin_api_test"), None);
+    let program = Left {
+        program: InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
+        value,
+        call: None,
+        holding: false,
+        held: Vec::new(),
+        listening: false,
+    };
+    open_on(program, WIDE, None, ready, false)
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn an_issue_that_is_not_there_any_more_leaves_the_list_as_it_is_and_says_nothing() {
+    let linear = Canned::new(Mode::Fine);
+    // Linear has no such issue now, and the list has no line of it.
+    linear.remove("issue-999");
+    let mut page = open_left(
+        &linear,
+        serde_json::json!({ "open": { "id": "issue-999" }, "cursor": "i:issue-999" }),
+        "ACM-412",
+    )
+    .expect("the page opens");
+    page.wait_for(WITHIN, |_| {
+        linear
+            .variables_of("Issue")
+            .iter()
+            .any(|asked| asked["id"] == "issue-999")
+    })
+    .unwrap_or_else(|why| panic!("it is asked for: {why:?}: {}", said(&page)));
+    page.advance(0.5).expect("a moment");
+    assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+    // The cursor is where a list puts it; nothing is said of a failure.
+    cursor_on(&mut page, "ACM-412");
+    for words in ["could not", "Could not", "failed", "not found", "no such"] {
+        assert!(!said(&page).contains(words), "{words}: {}", said(&page));
+    }
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn an_issue_the_list_has_no_line_of_is_asked_for_and_stands_beside_the_list_as_a_neighbour_does() {
+    let linear = Canned::new(Mode::Fine);
+    // ACM-400 is Linear's, and not on any list of the person's.
+    let mut page = open_left(
+        &linear,
+        serde_json::json!({ "open": { "id": "issue-400" } }),
+        "ACM-412",
+    )
+    .expect("the page opens");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-400"))
+        .unwrap_or_else(|why| panic!("it is open: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| page.says("Billing limits per plan"))
+        .unwrap_or_else(|why| panic!("its title: {why:?}: {}", said(&page)));
+    // The cursor is the person's from there: a move of it leaves the issue for the one it is on.
+    page.press("down").expect("down");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-398"))
+        .unwrap_or_else(|why| panic!("the next issue: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn what_the_page_was_left_that_it_cannot_read_is_let_go_and_the_list_opens_as_it_always_did() {
+    let linear = Canned::new(Mode::Fine);
+    let huge = "x".repeat(300_000);
+    for value in [
+        serde_json::json!("a string"),
+        serde_json::json!([1, 2, 3]),
+        serde_json::json!({
+            "open": 5, "cursor": { "a": 1 }, "before": [], "back": "x", "project": 7,
+            "comments": "no", "new": 3, "edits": { "a": 1 }, "prompt": [1],
+        }),
+        serde_json::json!({
+            "open": { "id": 5, "pull": "x" }, "cursor": "e:what", "before": { "kind": "nowhere" },
+            "back": { "id": 1 }, "comments": [[1, 2], "x", [null, "x"], ["a"]],
+            "new": { "title": 1, "about": 2 }, "edits": [{ "issue": 1 }, 5],
+            "prompt": { "issue": "issue-412", "words": huge },
+        }),
+    ] {
+        let mut page = open_left(&linear, value.clone(), "ACM-412")
+            .unwrap_or_else(|why| panic!("{value}: the page opens: {why:?}"));
+        page.advance(0.5).expect("a moment");
+        assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+        cursor_on(&mut page, "ACM-412");
+    }
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_words_of_an_edit_begun_where_the_person_begins_it_again() {
+    let (linear, _session, mut page) = open_lists(WIDE);
+    let was = "One API key, and a limit for each.";
+    linear.set_detail("issue-412", serde_json::json!({ "description": was }));
+    open_the_controls(&mut page);
+    page.press("e").expect("e");
+    page.wait_for(WITHIN, |page| typing_in(page, &edit_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&edit_editor("issue-412")).as_deref() == Some(was)
+    })
+    .unwrap_or_else(|why| panic!("the words: {why:?}: {}", said(&page)));
+    page.type_text(" Done s").expect("the words");
+    page.advance(1.0).expect("the words stand still");
+    let mut page = start_anew(page, "ACM-412");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    // The edit is not begun again: it was asked for, and is the person's to ask for.
+    page.wait_for(WITHIN, |page| pressable(page, "edit-description"))
+        .unwrap_or_else(|why| panic!("the edit can be begun: {why:?}: {}", said(&page)));
+    assert!(page.editor_text(&edit_editor("issue-412")).is_none());
+    page.press("e").expect("e");
+    page.wait_for(WITHIN, |page| typing_in(page, &edit_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&edit_editor("issue-412")).as_deref()
+            == Some("One API key, and a limit for each. Done s")
+    })
+    .unwrap_or_else(|why| panic!("the words are back: {why:?}: {}", said(&page)));
+    assert!(linear.changed().is_empty(), "{:?}", linear.changed());
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_words_written_for_the_agent_where_the_form_is_opened() {
+    let (rig, mut page) = open_rig(WIDE, true, &["claude"]);
+    open_form(&mut page);
+    tab_to(&mut page, &prompt_editor(1));
+    page.type_text("Can you release it when the gate is green?")
+        .expect("the words");
+    page.press("escape").expect("escape");
+    page.wait_for(WITHIN, |page| !page.says("Open in"))
+        .expect("escape closes the form");
+    page.advance(1.0).expect("the words stand still");
+    // (Escape put the issue away with the form.)
+    let mut page = start_anew(page, "ACM-412");
+    // The form is not open, and it has the words when it is.
+    assert!(!page.says("Open in"), "{}", said(&page));
+    open_form(&mut page);
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&prompt_editor(1)).as_deref()
+            == Some("Can you release it when the gate is green?")
+    })
+    .unwrap_or_else(|why| {
+        panic!(
+            "the words: {why:?}: {:?}",
+            page.editor_text(&prompt_editor(1))
+        )
+    });
+    // Nothing was started by putting them back.
+    assert!(
+        !rig.hands
+            .asked()
+            .iter()
+            .any(|line| line.starts_with("bateri split")),
+        "{:?}",
+        rig.hands.asked()
+    );
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_shows_the_pull_request_that_was_shown_in_the_place_of_the_issue() {
+    let gh = Gh::new("here");
+    let (_linear, mut page) = open_with_gh(&gh);
+    open_the_controls(&mut page);
+    page.click("pull:1").expect("the line of the pull request");
+    page.wait_for(WITHIN, |page| page.says("Changes requested"))
+        .unwrap_or_else(|why| panic!("what GitHub tells: {why:?}: {}", said(&page)));
+    let mut page = start_anew(page, "ACM-412");
+    page.wait_for(WITHIN, |page| {
+        page.says("acme/api #231") && page.says("Changes requested")
+    })
+    .unwrap_or_else(|why| panic!("the pull request again: {why:?}: {}", said(&page)));
+    // It goes back to the issue as it always did.
+    page.click("pull-back").expect("back");
+    page.wait_for(WITHIN, |page| !page.says("Changes requested"))
+        .unwrap_or_else(|why| panic!("the issue: {why:?}: {}", said(&page)));
+    assert!(page.says("API key"), "{}", said(&page));
+}
+
+/// The page on `program`, opened and not waited for.
+fn open_unwaited<P: Peer>(program: P) -> Headless<P> {
+    Headless::app(env!("CARGO_MANIFEST_DIR"))
+        .size(WIDE.0, WIDE.1)
+        .limits(limits(None))
+        .peer(program)
+        .open()
+        .expect("the page opens")
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn the_page_listens_for_no_list_until_boot_and_what_it_left_have_both_answered() {
+    let linear = Canned::new(Mode::Fine);
+    let session = session_over(&linear, Some("lin_api_test"), None);
+    let program = Left {
+        program: InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
+        value: serde_json::json!({ "cursor": "i:issue-398" }),
+        call: None,
+        holding: true,
+        held: Vec::new(),
+        listening: false,
+    };
+    let mut page = open_unwaited(program);
+    // `boot` is answered; what the page left is not: no list is asked for, so no change of the person's
+    // can come before the answer to be written over by it.
+    page.advance(0.5).expect("a moment");
+    assert_eq!(page.peer_mut().held.len(), 1, "it asked for what it left");
+    assert!(!page.peer_mut().listening, "{}", said(&page));
+    assert!(!page.says("ACM-412"), "{}", said(&page));
+    // The answer comes, and the lists with it, the cursor where it was left.
+    page.peer_mut().let_go();
+    page.wait_for(WITHIN, |page| page.says("ACM-412"))
+        .unwrap_or_else(|why| panic!("the lists: {why:?}: {}", said(&page)));
+    assert!(page.peer_mut().listening);
+    cursor_on(&mut page, "ACM-398");
 }
 
 #[test]
@@ -5185,8 +5758,8 @@ fn the_labels_turned_while_a_change_is_on_its_way_wait_for_it_and_a_turn_that_un
     let linear = Canned::new(Mode::Fine);
     let session = session_over(&linear, Some("lin_api_test"), None);
     // (The program owes the answer while a change is held: a step that tells the page is then slow.)
-    let mut page =
-        open_patiently(&session, WIDE, None, "ACM-412", Some(HURRIED)).expect("the page opens");
+    let mut page = open(&session, WIDE, None, "ACM-412").expect("the page opens");
+    page.set_patience(HURRIED);
     picker_after(&mut page, "l");
     linear.hold_changes(true);
     // bug is on its way; Customer and docs... Customer waits for it, and is turned back before it goes.
@@ -6874,7 +7447,8 @@ fn gh_signed_out_or_refusing_says_so_in_the_place_of_the_pull_request_and_github
 fn an_answer_of_github_for_a_pull_request_no_longer_shown_is_let_go() {
     let gh = Gh::new("here");
     // (The program owes the answer while `gh` is held: a step that tells the page is then slow.)
-    let (_linear, mut page) = open_with_gh_patiently(&gh, Some(HURRIED));
+    let (_linear, mut page) = open_with_gh(&gh);
+    page.set_patience(HURRIED);
     open_the_controls(&mut page);
     *gh.held.lock().unwrap() = true;
     in_flight(page.click("pull:1"));
@@ -8082,7 +8656,7 @@ fn the_lines_that_stand_for_a_list_are_words_each_lit_now_and_again_of_itself_an
 fn under_reduce_motion_the_words_that_stand_for_a_list_are_still_and_faint() {
     let linear = Canned::new(Mode::Fine);
     let session = session_over(&linear, Some("lin_api_test"), None);
-    let mut page = open_as(&session, WIDE, None, "ACM-412", None, true).expect("the page opens");
+    let mut page = open_as(&session, WIDE, None, "ACM-412", true).expect("the page opens");
     inbox_coming(&linear, &mut page);
     page.advance(0.5).expect("a moment");
     let before = standing_words(&page);
@@ -10251,8 +10825,8 @@ fn a_chip_pressed_before_its_choices_have_come_opens_its_card_at_once_which_fill
     linear.refuse_filter_options(true);
     let session = session_over(&linear, Some("lin_api_test"), None);
     // (The program owes the answer while the choices are held: a step that tells the page is then slow.)
-    let mut page =
-        open_patiently(&session, WIDE, None, "ACM-412", Some(HURRIED)).expect("the page opens");
+    let mut page = open(&session, WIDE, None, "ACM-412").expect("the page opens");
+    page.set_patience(HURRIED);
     page.wait_for(WITHIN, |page| {
         page.says("The choices of the filters could not be")
     })
@@ -11291,7 +11865,7 @@ fn an_answer_of_view_told_after_the_list_it_asked_for_came_does_not_put_the_list
         &session,
         &Arc::new(Mutex::new(None)),
     )));
-    let mut page = open_on(program, WHOLE, None, "ACM-412", None, false).expect("the page opens");
+    let mut page = open_on(program, WHOLE, None, "ACM-412", false).expect("the page opens");
     let words = |page: &Headless<Late>| page.words().join("|");
     // The inbox is gone to while Linear does not answer: the call's answer says it is on its way, and
     // is kept back.
