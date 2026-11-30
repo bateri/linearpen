@@ -1688,8 +1688,9 @@ struct Late {
     program: InProcess,
     /// The next `view` that names a list is the one whose answer is kept back.
     waits: bool,
-    /// The number of that call, once the page made it.
+    /// The number of that call, once the page made it, and the kind of the list it names.
     call: Option<u64>,
+    kind: String,
     /// Its answer, until the list has gone to the page.
     kept: Option<String>,
     /// The topic told the list as it came, after the call was made.
@@ -1704,6 +1705,7 @@ impl Late {
             program,
             waits: false,
             call: None,
+            kind: String::new(),
             kept: None,
             came: false,
             told: false,
@@ -1724,6 +1726,10 @@ impl Peer for Late {
         {
             self.waits = false;
             self.call = value["call"]["id"].as_u64();
+            self.kind = value["call"]["params"]["list"]["kind"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
         }
         self.program.heard(message);
     }
@@ -1735,7 +1741,12 @@ impl Peer for Late {
             if self.call.is_some() && value["response"]["id"].as_u64() == self.call {
                 self.kept = Some(text);
             } else {
-                self.came |= self.call.is_some() && value["push"]["value"]["listing"] == "ready";
+                // (The list the call names, and no other: a push of the list the page left, told as
+                // the call was made, says nothing of the one it went to.)
+                let list = &value["push"]["value"];
+                self.came |= self.call.is_some()
+                    && list["scope"] == self.kind.as_str()
+                    && list["listing"] == "ready";
                 out.push(text);
             }
             if self.came
