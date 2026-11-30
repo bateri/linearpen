@@ -389,7 +389,7 @@ pub struct Snapshot {
     pub generation: u64,
     /// There are lists to show (the first answer of Linear has come).
     pub loaded: bool,
-    /// Linear is being asked now.
+    /// Linear is being asked now, or is about to be (it was asked to, and the asking has not begun).
     pub refreshing: bool,
     pub error: Option<ErrorMessage>,
     /// Which list the page looks at: `mine`, `all`, `team`, `cycle`, `view`, `project`, `label` or
@@ -635,7 +635,10 @@ pub fn snapshot(state: &State) -> Snapshot {
     Snapshot {
         generation: state.generation(),
         loaded: state.lists.is_some(),
-        refreshing: state.refreshing,
+        // (Asked to and not begun is asked too: a page told in between that Linear is not asked puts
+        // out the line it lit when the person pressed Refresh, and takes the lists that then come for
+        // ones nobody waited for. Not where there is no key: nothing will ask.)
+        refreshing: state.refreshing || (state.refresh_wanted_now() && state.key.is_some()),
         error: state.error.as_ref().map(|error| ErrorMessage {
             kind: error.kind(),
             message: error.to_string(),
@@ -726,6 +729,32 @@ mod tests {
         ) -> Result<crate::linear::transport::Reply, crate::linear::Error> {
             Err(crate::linear::Error::Unreachable("not asked".to_owned()))
         }
+    }
+
+    #[test]
+    fn a_list_told_after_linear_was_asked_for_and_before_the_asking_began_says_it_is_asked() {
+        let session = |key: Option<&str>| {
+            Session::new(
+                Arc::new(Never),
+                crate::state::Paths {
+                    config: None,
+                    state: None,
+                },
+                key,
+                Duration::from_secs(3600),
+            )
+        };
+        // With a key: the page goes to the inbox, which is asked for, and nothing has begun to ask (no
+        // worker runs here). What is told then says Linear is asked.
+        let with_key = session(Some("lin_api_test"));
+        assert!(!snapshot(&with_key.state()).refreshing);
+        with_key.set_view(None, Some(Scope::Inbox), None, None, None);
+        assert!(with_key.state().refresh_wanted_now());
+        assert!(snapshot(&with_key.state()).refreshing);
+        // With none nothing will ask, and nothing says it is.
+        let without = session(None);
+        without.set_view(None, Some(Scope::Inbox), None, None, None);
+        assert!(!snapshot(&without.state()).refreshing);
     }
 
     #[test]

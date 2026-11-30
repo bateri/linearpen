@@ -930,7 +930,11 @@ the lists came, asking failed). The same value `view` answers with.
 - `loaded` is false until the first answer of Linear comes; `error` then is why it has not come
   (`{ "kind", "message" }`, the kinds of the errors above). With `loaded` the lists are the last that
   came, and an `error` says that the last asking failed.
-- `refreshing`: Linear is being asked now.
+- `refreshing`: Linear is being asked now, or is about to be: it is true from the moment the lists
+  are asked for (`refresh`, a `view` that goes to another list or sets other `filters`) and not only
+  once the asking has begun, so that no list told in between says Linear is not asked. (One that did
+  put out the line the page lights when the person asks, and the lists that came next were taken for
+  ones nobody waited for.) False where there is no key to ask with.
 - `scope` is the kind of the list shown (`mine`, `all`, `created`, `subscribed`, `inbox`, `projects`, `team`,
   `cycle`, `view`, `project`, `label` or `search`) and `listId` its id (null for the person's lists, the
   workspace's and the inbox; the words, for a `search`).
