@@ -36,14 +36,15 @@ local panel = {}
 -- (it may have left the list) until the cursor is moved by the person (`{ id, moves }`). `near` is
 -- the id of an issue the person came to from the one that was open, which the list does not hold.
 -- `restoring` is the issue left open that is being asked for, where the list has no line of it
--- (`panel.restore`: `{ n, id, pull }`).
+-- (`panel.restore`: `{ n, id, pull }`); it stays where it could not be asked for, for the next time.
+-- `wanted` is the pull request left shown, until the issue it was shown for tells it has it (`{ id, pull }`).
 -- `serial` numbers the menu of the neighbours (a pick of an older one is not one).
 -- `room` is the points the text of an issue has across, as it was drawn last (the pictures of the text
 -- are no wider).
 -- (`width` is what the person sized what stands beside the list to, or nil: `panel.width`. `pull` is the
 -- pull request shown in the place of the issue, or nil: `{ issue, url, number, title, repository,
 -- status, data, error, serial }`.)
-local P = { open = nil, kept = {}, asked = {}, told = {}, again = nil, pin = nil, near = nil, serial = 0, room = 400, width = nil, pull = nil, linked = 0, restoring = nil }
+local P = { open = nil, kept = {}, asked = {}, told = {}, again = nil, pin = nil, near = nil, serial = 0, room = 400, width = nil, pull = nil, linked = 0, restoring = nil, wanted = nil }
 panel.state = P
 
 -- The box that scrolls: the description and the comments.
@@ -220,6 +221,13 @@ local function let_go_of_pull()
 	P.pull = nil
 end
 
+-- What the page began again with of the issue left open (it, and the pull request left shown) is the
+-- person's to go on from once they open an issue or put one away.
+local function moved_on()
+	P.restoring = nil
+	P.wanted = nil
+end
+
 -- Opens the issue of the list's line `item` beside the list (and asks the program for it, unless it
 -- has it).
 function panel.show(item)
@@ -229,6 +237,9 @@ function panel.show(item)
 	local row = item.row
 	P.pin = nil
 	P.near = nil
+	if P.open == nil or P.open.id ~= row.id then
+		moved_on()
+	end
 	if P.open ~= nil and P.open.id ~= row.id then
 		-- (A pull request shown is the issue's: going to another issue leaves it.)
 		let_go_of_pull()
@@ -249,6 +260,9 @@ function panel.show(item)
 end
 
 function panel.close()
+	if P.open ~= nil then
+		moved_on()
+	end
 	P.open = nil
 	P.pin = nil
 	P.near = nil
@@ -817,6 +831,21 @@ function panel.retry_pull()
 	return true
 end
 
+-- Shows the pull request `found` (one of the issue open: `{ url, number, title }`) in the place of the issue,
+-- and asks GitHub for it. Where Linear gives it no title the line says where it is.
+local function show_pull(found)
+	local repository = string.match(found.url, "^https://github%.com/([^/]+/[^/]+)/pull/") or "GitHub"
+	local title = found.title
+	P.pull = {
+		issue = P.open.id,
+		url = found.url,
+		number = found.number,
+		title = (title ~= nil and title ~= "") and title or (repository .. "#" .. tostring(found.number)),
+		repository = repository,
+	}
+	ask_pull()
+end
+
 -- Opens the `index`th pull request of the issue open: in the place of the issue where `gh` is there to
 -- read it with, else in the browser (as a link). The reply.
 function panel.open_pull(index)
@@ -827,15 +856,8 @@ function panel.open_pull(index)
 	if S.boot == nil or S.boot.github ~= true then
 		return { link = found.url }
 	end
-	local repository = string.match(found.url, "^https://github%.com/([^/]+/[^/]+)/pull/") or "GitHub"
-	P.pull = {
-		issue = P.open.id,
-		url = found.url,
-		number = found.number,
-		title = found.title ~= "" and found.title or (repository .. "#" .. tostring(found.number)),
-		repository = repository,
-	}
-	ask_pull()
+	P.wanted = nil
+	show_pull(found)
 	kit.scroll_to("panel-scroll", 0)
 	return true
 end
@@ -863,6 +885,7 @@ function panel.open_near(id)
 		return true
 	end
 	kit.scroll_to(SCROLL, 0)
+	moved_on()
 	P.open = {
 		id = id,
 		identifier = found.identifier,
@@ -885,6 +908,7 @@ local function open_apart(result, at)
 		let_go_of_pull()
 	end
 	kit.scroll_to(SCROLL, 0)
+	moved_on()
 	P.open = {
 		id = result.id,
 		identifier = result.identifier,
@@ -941,45 +965,78 @@ function panel.open_link(identifier, opening)
 end
 
 -- What the page leaves of the issue open when the terminal starts it again: its id (and where it is
--- shown in the place of the issue, the pull request that is), or nil. Not what Linear told of it.
+-- shown in the place of the issue, the pull request that is: `{ url, number }`), or nil. Not what Linear
+-- told of it.
 function panel.where()
 	if P.open == nil then
-		-- (An issue that was left open is being asked for: it is still the one left.)
+		-- (An issue that was left open and could not be asked for yet is still the one left.)
 		local asking = P.restoring
 		return asking ~= nil and { id = asking.id, pull = asking.pull } or nil
 	end
-	local pull = panel.pull_open() and P.pull or nil
-	return {
-		id = P.open.id,
-		pull = pull ~= nil and { url = pull.url, number = pull.number, title = pull.title } or nil,
-	}
+	local pull = nil
+	if panel.pull_open() then
+		pull = { url = P.pull.url, number = P.pull.number }
+	elseif P.wanted ~= nil and P.wanted.id == P.open.id then
+		pull = P.wanted.pull
+	end
+	return { id = P.open.id, pull = pull }
 end
 
--- Shows the pull request `where` (`{ url, number, title }`) in the place of the issue `id`, as it was left,
--- where `gh` is there to read it with. The program is asked for it: nothing is sent anywhere.
+-- The pull request `where` (`{ url, number }`) is to be shown in the place of the issue `id` as it was
+-- left, where `gh` is there to read it with: it is shown once the issue says it is one of its pull
+-- requests (`panel.settle_pull`). Nothing is sent anywhere.
 local function put_pull(id, where)
 	if where == nil or S.boot == nil or S.boot.github ~= true then
 		return
 	end
-	local repository = string.match(where.url, "^https://github%.com/([^/]+/[^/]+)/pull/")
-	if repository == nil or P.open == nil or P.open.id ~= id then
+	if string.match(where.url, "^https://github%.com/([^/]+/[^/]+)/pull/") == nil or P.open == nil or P.open.id ~= id then
 		return
 	end
-	P.pull = {
-		issue = id,
-		url = where.url,
-		number = where.number,
-		title = where.title,
-		repository = repository,
-	}
-	ask_pull()
+	P.wanted = { id = id, pull = { url = where.url, number = where.number } }
+end
+
+-- Told as every way into the page is done (`memory.lua`): the pull request left shown is shown when the
+-- issue open tells it has it among its pull requests, and is let go where it has not (or the issue
+-- open is another one now).
+function panel.settle_pull()
+	local want = P.wanted
+	if want == nil then
+		return
+	end
+	if P.open == nil or P.open.id ~= want.id then
+		P.wanted = nil
+		return
+	end
+	local entry = P.kept[want.id]
+	if entry == nil or entry.status ~= "ready" then
+		return
+	end
+	P.wanted = nil
+	for _, found in pulls_of(entry.issue) do
+		if found.url == want.pull.url and found.number == want.pull.number then
+			show_pull(found)
+			return
+		end
+	end
+end
+
+-- Whether the program said, to the question for the issue left open, that Linear has no such issue (or the
+-- question was not one): the place is let go. Any other answer (the network, a key, a time) says nothing
+-- of whether there is one.
+local function is_gone(err)
+	if err.code == "bad-params" then
+		return true
+	end
+	local why = string.lower(err.message or "")
+	return err.code == "failed"
+		and (string.find(why, "no such issue", 1, true) ~= nil or string.find(why, "entity not found: issue", 1, true) ~= nil)
 end
 
 -- Opens again the issue `id` that was open when the page began anew, with the pull request that was shown
 -- in its place. Where a line of the list holds it, it opens as a press on the line opens it, and stays open
 -- if the cursor is elsewhere; else Linear is asked for it, and it is read beside the list until the cursor
--- is moved by the person. Where there is no such issue (it is gone, or the program cannot tell), nothing
--- opens and nothing is said.
+-- is moved by the person. Where there is no such issue (it is gone) nothing opens and nothing is said;
+-- where it could not be asked for, nothing opens either and the place stays as it was left.
 function panel.restore(id, where)
 	local item = list.item(id)
 	if item ~= nil then
@@ -995,7 +1052,11 @@ function panel.restore(id, where)
 	local n, moves, at = P.linked, list.moves(), lists_at()
 	P.restoring = { n = n, id = id, pull = where }
 	kit.call("issue", { id = id }, function(result, err)
-		if P.restoring ~= nil and P.restoring.n == n then
+		local mine = P.restoring ~= nil and P.restoring.n == n
+		if mine and err and n == P.linked and not is_gone(err) then
+			return true
+		end
+		if mine then
 			P.restoring = nil
 		end
 		if n ~= P.linked or err or type(result) ~= "table" or result.id ~= id then

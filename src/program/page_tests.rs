@@ -2347,6 +2347,8 @@ fn a_comment_that_was_sent_is_not_put_back_when_the_page_begins_again() {
     page.wait_for(WITHIN, |page| typing_in(page, &comment_editor("issue-412")))
         .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
     page.type_text("Sent already").expect("the words");
+    // The words stand still, and are left: what is sent after that has to be taken back out of it.
+    page.advance(1.0).expect("the words stand still");
     page.wait_for(WITHIN, |page| pressable(page, "comment-send"))
         .unwrap_or_else(|why| panic!("Comment can be pressed: {why:?}: {}", said(&page)));
     page.press("mod+enter").expect("command and enter");
@@ -2356,7 +2358,8 @@ fn a_comment_that_was_sent_is_not_put_back_when_the_page_begins_again() {
         page.editor_text("comment-issue-412-1").as_deref() == Some("")
     })
     .unwrap_or_else(|why| panic!("the field is empty: {why:?}: {}", said(&page)));
-    // The terminal starts the page again before a word could stand still: what Linear has is not back.
+    // The terminal starts the page again at once: what was left is what Linear has now, not what was
+    // written before it was sent.
     let mut page = start_anew(page, "ACM-412");
     page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
         .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
@@ -2409,7 +2412,8 @@ fn a_page_shown_again_after_it_failed_has_the_words_and_not_the_places_and_neith
 
 /// A program that answers what a page asks it for that it left (`pencere.kept`) with a value of the
 /// test's own, and is the handlers of the session in all else: what a page left that the program no
-/// longer has the things of, or that is made of what the page never makes.
+/// longer has the things of, or that is made of what the page never makes. It keeps what the page leaves
+/// (`pencere.keep`), and can answer the question for an issue with an error of its own.
 struct Left {
     program: InProcess,
     value: serde_json::Value,
@@ -2419,15 +2423,67 @@ struct Left {
     held: Vec<String>,
     /// Whether the page has asked to hear a topic (the lists), which it does only when it begins.
     listening: bool,
+    /// The issue whose question (`issue`) is looked at, and the one that is answered with an error (`id`,
+    /// `code`, `words`); the number of that call.
+    watched: Option<String>,
+    fails: Option<(String, String, String)>,
+    asked: Option<u64>,
+    /// The number of the call of `boot`, and whether it and the question above were answered to the page.
+    boot_call: Option<u64>,
+    told_boot: bool,
+    told_asked: bool,
+    /// What the page left (`pencere.keep`), in order.
+    kept: Vec<serde_json::Value>,
 }
 
 impl Left {
+    fn new(program: InProcess, value: serde_json::Value) -> Self {
+        Left {
+            program,
+            value,
+            call: None,
+            holding: false,
+            held: Vec::new(),
+            listening: false,
+            watched: None,
+            fails: None,
+            asked: None,
+            boot_call: None,
+            told_boot: false,
+            told_asked: false,
+            kept: Vec::new(),
+        }
+    }
+
+    /// The question for what the page left is kept until `let_go`.
+    fn holding(mut self) -> Self {
+        self.holding = true;
+        self
+    }
+
+    /// The question for the issue `id` is looked at (`told_asked` says its answer went to the page).
+    fn watching(mut self, id: &str) -> Self {
+        self.watched = Some(id.to_owned());
+        self
+    }
+
+    /// The question for the issue `id` is answered with the error `code` and `words`.
+    fn failing(mut self, id: &str, code: &str, words: &str) -> Self {
+        self.fails = Some((id.to_owned(), code.to_owned(), words.to_owned()));
+        self.watching(id)
+    }
+
     /// The program answers what it held.
     fn let_go(&mut self) {
         self.holding = false;
         for message in std::mem::take(&mut self.held) {
             self.program.heard(&message);
         }
+    }
+
+    /// What the page left last (`null` where it left nothing).
+    fn last_kept(&self) -> serde_json::Value {
+        self.kept.last().cloned().unwrap_or_default()
     }
 }
 
@@ -2437,18 +2493,30 @@ impl Peer for Left {
     }
 
     fn heard(&mut self, message: &str) {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
-            && value.get("subscribe").is_some()
-        {
-            self.listening = true;
-        }
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message)
-            && value["call"]["method"] == "pencere.kept"
-        {
-            self.call = value["call"]["id"].as_u64();
-            if self.holding {
-                self.held.push(message.to_owned());
-                return;
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(message) {
+            if value.get("subscribe").is_some() {
+                self.listening = true;
+            }
+            let id = value["call"]["id"].as_u64();
+            match value["call"]["method"].as_str() {
+                Some("pencere.keep") => self.kept.push(value["call"]["params"]["value"].clone()),
+                Some("boot") => self.boot_call = id,
+                Some("issue")
+                    if self
+                        .watched
+                        .as_ref()
+                        .is_some_and(|issue| value["call"]["params"]["id"] == *issue) =>
+                {
+                    self.asked = id;
+                }
+                Some("pencere.kept") => {
+                    self.call = id;
+                    if self.holding {
+                        self.held.push(message.to_owned());
+                        return;
+                    }
+                }
+                _ => {}
             }
         }
         self.program.heard(message);
@@ -2458,7 +2526,22 @@ impl Peer for Left {
         let mut out = Vec::new();
         for text in self.program.said() {
             let mut value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-            if self.call.is_some() && value["response"]["id"].as_u64() == self.call {
+            let id = value["response"]["id"].as_u64();
+            if id.is_some() && id == self.boot_call {
+                self.told_boot = true;
+            }
+            if id.is_some() && id == self.asked {
+                self.told_asked = true;
+                if let Some((_, code, words)) = self.fails.as_ref() {
+                    out.push(
+                        serde_json::json!({ "response": { "id": id,
+                            "error": { "code": code, "message": words } } })
+                        .to_string(),
+                    );
+                    continue;
+                }
+            }
+            if id.is_some() && id == self.call {
                 value["response"]["result"] = serde_json::json!({ "value": self.value });
                 out.push(value.to_string());
             } else {
@@ -2481,22 +2564,31 @@ impl Peer for Left {
     }
 }
 
+/// A program of the fixtures that says it was left `value` by the page before it.
+fn left_over(linear: &Arc<Canned>, value: serde_json::Value) -> Left {
+    let session = session_over(linear, Some("lin_api_test"), None);
+    Left::new(
+        InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
+        value,
+    )
+}
+
+/// The same, with `gh` as `gh` has it.
+fn left_over_with_gh(linear: &Arc<Canned>, gh: &Arc<Gh>, value: serde_json::Value) -> Left {
+    let session = session_with_gh(linear, gh);
+    Left::new(
+        InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
+        value,
+    )
+}
+
 /// The page over the fixtures, which was left `value` by the page before it.
 fn open_left(
     linear: &Arc<Canned>,
     value: serde_json::Value,
     ready: &str,
 ) -> Result<Headless<Left>, Error> {
-    let session = session_over(linear, Some("lin_api_test"), None);
-    let program = Left {
-        program: InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
-        value,
-        call: None,
-        holding: false,
-        held: Vec::new(),
-        listening: false,
-    };
-    open_on(program, WIDE, None, ready, false)
+    open_on(left_over(linear, value), WIDE, None, ready, false)
 }
 
 #[test]
@@ -2505,21 +2597,23 @@ fn an_issue_that_is_not_there_any_more_leaves_the_list_as_it_is_and_says_nothing
     let linear = Canned::new(Mode::Fine);
     // Linear has no such issue now, and the list has no line of it.
     linear.remove("issue-999");
-    let mut page = open_left(
+    let program = left_over(
         &linear,
         serde_json::json!({ "open": { "id": "issue-999" }, "cursor": "i:issue-999" }),
-        "ACM-412",
     )
-    .expect("the page opens");
-    page.wait_for(WITHIN, |_| {
-        linear
-            .variables_of("Issue")
-            .iter()
-            .any(|asked| asked["id"] == "issue-999")
-    })
-    .unwrap_or_else(|why| panic!("it is asked for: {why:?}: {}", said(&page)));
+    .watching("issue-999");
+    let mut page = open_on(program, WIDE, None, "ACM-412", false).expect("the page opens");
+    // It is asked for, and the answer has gone to the page: only then is there nothing to see.
+    page.wait_for(WITHIN, |page| page.peer().told_asked)
+        .unwrap_or_else(|why| panic!("it is asked for: {why:?}: {}", said(&page)));
     page.advance(0.5).expect("a moment");
     assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+    // Linear has no such issue: the place is let go, and not left again.
+    assert!(
+        page.peer().last_kept()["open"].is_null(),
+        "{}",
+        page.peer().last_kept()
+    );
     // The cursor is where a list puts it; nothing is said of a failure.
     cursor_on(&mut page, "ACM-412");
     for words in ["could not", "Could not", "failed", "not found", "no such"] {
@@ -2546,6 +2640,190 @@ fn an_issue_the_list_has_no_line_of_is_asked_for_and_stands_beside_the_list_as_a
     page.press("down").expect("down");
     page.wait_for(WITHIN, |page| issue_open(page, "ACM-398"))
         .unwrap_or_else(|why| panic!("the next issue: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn an_issue_that_could_not_be_asked_for_is_not_opened_and_is_still_the_one_left() {
+    let linear = Canned::new(Mode::Fine);
+    // The question did not get to Linear (the network, a key, a time): nothing says there is no such
+    // issue.
+    let program = left_over(
+        &linear,
+        serde_json::json!({ "open": { "id": "issue-400" } }),
+    )
+    .failing("issue-400", "unreachable", "Linear was not reached");
+    let mut page = open_on(program, WIDE, None, "ACM-412", false).expect("the page opens");
+    page.wait_for(WITHIN, |page| page.peer().told_asked)
+        .unwrap_or_else(|why| panic!("it is asked for: {why:?}: {}", said(&page)));
+    page.advance(0.5).expect("a moment");
+    assert!(page.bounds("panel-close").is_none(), "{}", said(&page));
+    assert_eq!(
+        page.peer().last_kept()["open"]["id"],
+        "issue-400",
+        "{}",
+        page.peer().last_kept()
+    );
+    // The person opens another issue: that is the one left from then on.
+    page.press("enter").expect("enter");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
+        .unwrap_or_else(|why| panic!("the issue: {why:?}: {}", said(&page)));
+    page.advance(0.5).expect("a moment");
+    assert_eq!(page.peer().last_kept()["open"]["id"], "issue-412");
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_page_that_begins_again_has_the_draft_of_a_new_issue_under_the_id_it_had() {
+    let (linear, _session, mut page) = open_lists(WIDE);
+    // Linear takes the id of the draft as the issue's own: a Create that is sent again under it cannot
+    // make a second issue where the first was made and its answer was lost.
+    linear.set_create(Create::Refused);
+    open_new(&mut page);
+    page.type_text("A title").expect("the title");
+    page.press("mod+enter").expect("mod+enter");
+    page.wait_for(WITHIN, |page| page.says("title must be shorter"))
+        .unwrap_or_else(|why| panic!("{why:?}: {}", said(&page)));
+    page.advance(1.0).expect("the words stand still");
+    let mut page = start_anew(page, "ACM-412");
+    open_new(&mut page);
+    page.wait_for(WITHIN, |page| {
+        page.field("new-title/field") == Some("A title")
+    })
+    .unwrap_or_else(|why| panic!("the title is back: {why:?}: {}", said(&page)));
+    linear.set_create(Create::Fine);
+    page.advance(0.6).expect("a moment");
+    page.press("mod+enter").expect("mod+enter");
+    made(&linear, &mut page, 2);
+    let sent = linear.created();
+    assert_eq!(sent[0]["id"], sent[1]["id"], "{sent:?}");
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn the_words_of_an_edit_left_stay_while_another_edit_of_the_issue_is_begun() {
+    let (_linear, _session, mut page) = open_with_my_comment();
+    page.press("e").expect("e");
+    page.wait_for(WITHIN, |page| typing_in(page, &edit_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&edit_editor("issue-412"))
+            .is_some_and(|words| !words.is_empty())
+    })
+    .unwrap_or_else(|why| panic!("the words: {why:?}: {}", said(&page)));
+    let base = page.editor_text(&edit_editor("issue-412")).expect("words");
+    page.type_text(" Done s").expect("the words");
+    page.advance(1.0).expect("the words stand still");
+    let mut page = start_anew(page, "ACM-412");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    // The person begins the edit of their comment: the words of the description are still left.
+    crate::page_pictures::read_to(&mut page, "edit-comment:c-ada");
+    page.press("mod+shift+m").expect("command, shift and m");
+    page.wait_for(WITHIN, |page| typing_in(page, &edit_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&edit_editor("issue-412")).as_deref()
+            == Some("Started on it: a sliding window per key, in Redis.")
+    })
+    .unwrap_or_else(|why| panic!("the comment: {why:?}: {}", said(&page)));
+    page.advance(1.0).expect("the words stand still");
+    let mut page = start_anew(page, "ACM-412");
+    page.wait_for(WITHIN, |page| issue_open(page, "ACM-412"))
+        .unwrap_or_else(|why| panic!("the issue is open again: {why:?}: {}", said(&page)));
+    page.wait_for(WITHIN, |page| pressable(page, "edit-description"))
+        .unwrap_or_else(|why| panic!("the edit can be begun: {why:?}: {}", said(&page)));
+    page.press("e").expect("e");
+    page.wait_for(WITHIN, |page| typing_in(page, &edit_editor("issue-412")))
+        .unwrap_or_else(|why| panic!("the keyboard is in the field: {why:?}: {}", said(&page)));
+    let words = format!("{base} Done s");
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&edit_editor("issue-412")).as_deref() == Some(words.as_str())
+    })
+    .unwrap_or_else(|why| panic!("the description's words are back: {why:?}: {}", said(&page)));
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_pull_request_left_shown_that_is_not_one_of_the_issue_is_not_shown() {
+    let linear = Canned::new(Mode::Fine);
+    let gh = Gh::new("here");
+    let program = left_over_with_gh(
+        &linear,
+        &gh,
+        serde_json::json!({ "open": { "id": "issue-412",
+            "pull": { "url": "https://github.com/acme/api/pull/9", "number": 9 } } }),
+    );
+    let mut page = open_on(program, WIDE, None, "ACM-412", false).expect("the page opens");
+    page.wait_for(WITHIN, |page| {
+        issue_open(page, "ACM-412") && page.bounds("pull:1").is_some()
+    })
+    .unwrap_or_else(|why| panic!("the issue with its pull request: {why:?}: {}", said(&page)));
+    page.advance(0.5).expect("a moment");
+    assert!(page.bounds("pull-back").is_none(), "{}", said(&page));
+    assert!(
+        !gh.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|args| args.iter().any(|word| word.contains("pull/9"))),
+        "{:?}",
+        gh.asked.lock().unwrap()
+    );
+    // It is not left again.
+    assert!(
+        page.peer().last_kept()["open"]["pull"].is_null(),
+        "{}",
+        page.peer().last_kept()
+    );
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn a_comment_longer_than_it_can_be_sent_is_put_back_whole_and_what_does_not_fit_the_package_is_not()
+{
+    let linear = Canned::new(Mode::Fine);
+    let long = "a".repeat(12000);
+    let mut page = open_left(
+        &linear,
+        serde_json::json!({ "comments": [["issue-412", long]] }),
+        "ACM-412",
+    )
+    .expect("the page opens");
+    page.press("enter").expect("enter");
+    page.wait_for(WITHIN, |page| {
+        issue_open(page, "ACM-412") && page.bounds("panel-value:state").is_some()
+    })
+    .unwrap_or_else(|why| panic!("the issue: {why:?}: {}", said(&page)));
+    page.press("shift+m").expect("shift and m");
+    page.wait_for(WITHIN, |page| {
+        page.editor_text(&comment_editor("issue-412")).as_deref() == Some(long.as_str())
+    })
+    .unwrap_or_else(|why| panic!("the words are back, all: {why:?}"));
+    // Three places of 70 000 bytes are not left together: the package would be too long for the program
+    // to take, and it then holds what it took before. The two that fit are.
+    let mut page = open_left(
+        &linear,
+        serde_json::json!({ "comments": [
+            ["issue-101", "a".repeat(70000)],
+            ["issue-102", "b".repeat(70000)],
+            ["issue-103", "c".repeat(70000)],
+        ] }),
+        "ACM-412",
+    )
+    .expect("the page opens");
+    page.advance(1.0).expect("a moment");
+    let kept = page.peer().last_kept();
+    let ids: Vec<&str> = kept["comments"]
+        .as_array()
+        .map(|places| {
+            places
+                .iter()
+                .filter_map(|place| place[0].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(ids, ["issue-101", "issue-102"], "{ids:?}");
 }
 
 #[test]
@@ -2682,20 +2960,15 @@ fn open_unwaited<P: Peer>(program: P) -> Headless<P> {
 #[ignore = "opens the kit's interpreter: make test-page"]
 fn the_page_listens_for_no_list_until_boot_and_what_it_left_have_both_answered() {
     let linear = Canned::new(Mode::Fine);
-    let session = session_over(&linear, Some("lin_api_test"), None);
-    let program = Left {
-        program: InProcess::new(options(&session, &Arc::new(Mutex::new(None)))),
-        value: serde_json::json!({ "cursor": "i:issue-398" }),
-        call: None,
-        holding: true,
-        held: Vec::new(),
-        listening: false,
-    };
+    let program = left_over(&linear, serde_json::json!({ "cursor": "i:issue-398" })).holding();
     let mut page = open_unwaited(program);
     // `boot` is answered; what the page left is not: no list is asked for, so no change of the person's
     // can come before the answer to be written over by it.
+    page.wait_for(WITHIN, |page| {
+        page.peer().told_boot && page.peer().held.len() == 1
+    })
+    .unwrap_or_else(|why| panic!("boot is answered and what it left is asked: {why:?}"));
     page.advance(0.5).expect("a moment");
-    assert_eq!(page.peer_mut().held.len(), 1, "it asked for what it left");
     assert!(!page.peer_mut().listening, "{}", said(&page));
     assert!(!page.says("ACM-412"), "{}", said(&page));
     // The answer comes, and the lists with it, the cursor where it was left.

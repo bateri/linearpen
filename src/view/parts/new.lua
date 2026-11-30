@@ -188,27 +188,33 @@ local function begin()
 	N.error = nil
 end
 
--- The words of the draft, `{ title, about }`, for the page to leave with its program (`memory.lua`): nil
--- where there are none, or the draft is on its way.
+-- The words of the draft and its id, `{ title, about, draft }`, for the page to leave with its program
+-- (`memory.lua`): nil where there are no words, or the draft is on its way. The id goes with the words:
+-- Linear takes it as the id of the issue, and a draft that was sent and whose answer was lost is made
+-- once only where it is sent again under it.
 function new.words()
 	if not N.live or N.creating then
 		return nil
 	end
 	local title, about = N.title.value, about_words()
-	if trimmed(title) == "" and trimmed(about) == "" then
+	-- (Some word, looked for as it is: not by cutting the white space off a long run of it.)
+	if string.find(title, "%S") == nil and string.find(about, "%S") == nil then
 		return nil
 	end
-	return { title = title, about = about }
+	return { title = title, about = about, draft = N.draft }
 end
 
--- The words as they were left, put back in the draft, which is begun if there is none: the form is not
--- opened, and has them when it is.
-function new.put(title, about)
+-- The words and the id as they were left, put back in the draft, which is begun if there is none: the
+-- form is not opened, and has them when it is (the choices it asks for do not give another id).
+function new.put(title, about, draft)
 	if not N.live then
 		begin()
 	end
 	N.title.value = title
 	N.about, N.restoring = about, false
+	if draft ~= nil and N.draft == nil then
+		N.draft = draft
+	end
 end
 
 -- Opens the form, on the draft there is or a new one. The reply that gives the keyboard to the title.

@@ -84,7 +84,7 @@ function work.words()
 		return nil
 	end
 	local words = prompt_words()
-	if trimmed(words) == "" then
+	if string.find(words, "%S") == nil then
 		return nil
 	end
 	return { issue = W.words_of, words = words }

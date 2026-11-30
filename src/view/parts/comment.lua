@@ -78,7 +78,8 @@ function comment.words()
 	comment.keep()
 	local out = {}
 	for id, words in C.drafts do
-		if trimmed(words) ~= "" and not C.sending[id] then
+		-- (Some word, looked for as it is: not by cutting the white space off a long run of it.)
+		if string.find(words, "%S") ~= nil and not C.sending[id] then
 			out[id] = words
 		end
 	end

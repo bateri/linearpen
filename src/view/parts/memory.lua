@@ -14,6 +14,11 @@
 -- they stand still (a place that loses its words, which are sent, is left at once: what Linear has must
 -- not come back). After the page failed and the program showed it again, the words are put back and the
 -- places are not, and are left empty: they may be what failed.
+--
+-- The words are as the forms hold them (one that is longer than it can be sent is kept, and the form says
+-- so as it did), but all of them together are held to a size the program takes in one message: a package
+-- that is too long is refused, and the program then holds the one it took before, which may hold words
+-- that were sent since. What does not fit is not left, whole.
 
 local kept = require("../lib/kept")
 local kit = require("../lib/kit")
@@ -33,14 +38,13 @@ local memory = {}
 -- How long the words written stand still before they are left, seconds: they change with every key.
 local QUIET = 0.5
 
--- What is bound, so that a package made of anything is a package of a size: the words of a place (what each
--- of the places takes, as the program does), the places, the characters of a name or an address.
-local MOST_COMMENT = 10000
-local MOST_NEW = 100000
-local MOST_EDIT = 100000
-local MOST_PROMPT = 4000
+-- What is bound, so that a package made of anything is a package of a size: the bytes of all the words
+-- together (a message of the wire is a megabyte at most, and a byte of words may be six of JSON), the
+-- places of words, the characters of a name or an address.
+local BUDGET = 150000
 local MOST_PLACES = 32
 local MOST_NAME = 400
+local MOST_NUMBER = 1000000000
 
 -- The kinds of list a search can be gone to from (`lists.lua`): the page names the list it is to go back to
 -- by one of them.
@@ -58,12 +62,49 @@ local LISTS = {
 	label = true,
 }
 
--- What is still to be put back once the first list has come (the lines are not there before, nor which list
--- is shown): `{ open, project, before, back }`, or nil.
-local M = { pending = nil, stood = {} }
+-- `pending` is what is still to be put back once the first list has come (the lines are not there before,
+-- nor which list is shown): `{ open, project, before, back }`, or nil. `stood` is the words as they stood
+-- at the last way into the page; `value` is what was left then (`known` from the first).
+local M = { pending = nil, stood = {}, known = false, value = nil }
 
+-- The words without the white space at both ends (a pass of each way: a pattern for it takes a long run
+-- of white space in the middle of words as long as the words are).
 local function trimmed(words)
-	return string.match(words, "^%s*(.-)%s*$") or ""
+	local first = string.find(words, "%S")
+	if first == nil then
+		return ""
+	end
+	local last = #words
+	while last > first do
+		local byte = string.byte(words, last)
+		if byte == 32 or (byte >= 9 and byte <= 13) then
+			last -= 1
+		else
+			break
+		end
+	end
+	return string.sub(words, first, last)
+end
+
+-- Whether two values of what is left (tables of tables, strings, numbers) are the same.
+local function same(a, c)
+	if a == c then
+		return true
+	end
+	if type(a) ~= "table" or type(c) ~= "table" then
+		return false
+	end
+	for key, value in a do
+		if not same(value, c[key]) then
+			return false
+		end
+	end
+	for key in c do
+		if a[key] == nil then
+			return false
+		end
+	end
+	return true
 end
 
 -- --- What is left ---------------------------------------------------------------------------------
@@ -85,6 +126,45 @@ local function texts()
 		edits = #edits > 0 and edits or nil,
 		prompt = work.words(),
 	}
+end
+
+-- The bytes of words the package has room for yet (`BUDGET` less what is taken by `spend`).
+local spent = 0
+
+local function spend(size)
+	if spent + size > BUDGET then
+		return false
+	end
+	spent += size
+	return true
+end
+
+-- The words that go in the package: all that fit in `BUDGET`, each place whole or not at all (words cut
+-- short would be put back as the person's, and an edit saved from them would write the cut words).
+local function fit(now)
+	spent = 0
+	local out = {}
+	local comments = {}
+	for _, each in now.comments or {} do
+		if #comments < MOST_PLACES and spend(#each[1] + #each[2]) then
+			comments[#comments + 1] = each
+		end
+	end
+	out.comments = #comments > 0 and comments or nil
+	if now.new ~= nil and spend(#now.new.title + #now.new.about) then
+		out.new = now.new
+	end
+	if now.prompt ~= nil and spend(#now.prompt.issue + #now.prompt.words) then
+		out.prompt = now.prompt
+	end
+	local edits = {}
+	for _, each in now.edits or {} do
+		if #edits < MOST_PLACES and spend(#each.issue + #each.target + #each.base + #each.words) then
+			edits[#edits + 1] = each
+		end
+	end
+	out.edits = #edits > 0 and edits or nil
+	return out
 end
 
 -- The words that stand in each place, by place.
@@ -131,12 +211,26 @@ end
 
 -- --- What is put back -----------------------------------------------------------------------------
 
+-- A name or an address: a string of valid UTF-8 of at most `most` characters.
 local function text(value, most)
 	return type(value) == "string" and utf8.len(value) ~= nil and utf8.len(value) <= most and value or nil
 end
 
+-- Words: a string of valid UTF-8 that is no longer than the package can be.
+local function words_of(value)
+	return type(value) == "string" and #value <= BUDGET and utf8.len(value) ~= nil and value or nil
+end
+
 local function whole(value)
-	return type(value) == "number" and value >= 1 and value == math.floor(value) and value or nil
+	return type(value) == "number" and value >= 1 and value <= MOST_NUMBER and value == math.floor(value) and value or nil
+end
+
+-- The id of a draft (a UUID, as the program makes it).
+local function uuid(value)
+	if type(value) == "string" and string.match(value, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil then
+		return value
+	end
+	return nil
 end
 
 local function put_comments(told)
@@ -146,8 +240,8 @@ local function put_comments(told)
 	local taken = 0
 	for _, each in told do
 		if type(each) == "table" and taken < MOST_PLACES then
-			local id, words = text(each[1], MOST_NAME), text(each[2], MOST_COMMENT)
-			if id ~= nil and words ~= nil and trimmed(words) ~= "" then
+			local id, words = text(each[1], MOST_NAME), words_of(each[2])
+			if id ~= nil and words ~= nil and trimmed(words) ~= "" and spend(#id + #words) then
 				taken += 1
 				comment.put(id, words)
 			end
@@ -159,10 +253,10 @@ local function put_new(told)
 	if type(told) ~= "table" then
 		return
 	end
-	-- (Each is taken or let go by itself: a title that is too long does not take the description with it.)
-	local title, about = text(told.title, MOST_NAME) or "", text(told.about, MOST_NEW) or ""
-	if trimmed(title) ~= "" or trimmed(about) ~= "" then
-		new.put(title, about)
+	-- (Each is taken or let go by itself: a title that is not words does not take the description with it.)
+	local title, about = words_of(told.title) or "", words_of(told.about) or ""
+	if (trimmed(title) ~= "" or trimmed(about) ~= "") and spend(#title + #about) then
+		new.put(title, about, uuid(told.draft))
 	end
 end
 
@@ -174,8 +268,15 @@ local function put_edits(told)
 	for _, each in told do
 		if type(each) == "table" and taken < MOST_PLACES then
 			local id, target = text(each.issue, MOST_NAME), text(each.target, MOST_NAME)
-			local base, words = text(each.base, MOST_EDIT), text(each.words, MOST_EDIT)
-			if id ~= nil and target ~= nil and base ~= nil and words ~= nil and words ~= base then
+			local base, words = words_of(each.base), words_of(each.words)
+			if
+				id ~= nil
+				and target ~= nil
+				and base ~= nil
+				and words ~= nil
+				and words ~= base
+				and spend(#id + #target + #base + #words)
+			then
 				taken += 1
 				edit.put(id, target, base, words)
 			end
@@ -187,13 +288,13 @@ local function put_prompt(told)
 	if type(told) ~= "table" then
 		return
 	end
-	local issue, words = text(told.issue, MOST_NAME), text(told.words, MOST_PROMPT)
-	if issue ~= nil and words ~= nil and trimmed(words) ~= "" then
+	local issue, words = text(told.issue, MOST_NAME), words_of(told.words)
+	if issue ~= nil and words ~= nil and trimmed(words) ~= "" and spend(#issue + #words) then
 		work.put(issue, words)
 	end
 end
 
--- The issue that was open, and the pull request shown in its place: `{ id, pull = { url, number, title } }`.
+-- The issue that was open, and the pull request shown in its place: `{ id, pull = { url, number } }`.
 local function open_of(told)
 	if type(told) ~= "table" then
 		return nil
@@ -206,7 +307,7 @@ local function open_of(told)
 	if type(told.pull) == "table" then
 		local url, number = text(told.pull.url, MOST_NAME), whole(told.pull.number)
 		if url ~= nil and number ~= nil and string.match(url, "^https://github%.com/[^/]+/[^/]+/pull/") ~= nil then
-			pull = { url = url, number = number, title = text(told.pull.title, MOST_NAME) or "" }
+			pull = { url = url, number = number }
 		end
 	end
 	return { id = id, pull = pull }
@@ -239,11 +340,13 @@ end
 -- was shown again. The reply, or nil.
 function memory.restore(was, failed)
 	M.pending = nil
+	M.known, M.value = false, nil
+	spent = 0
 	if type(was) == "table" then
 		put_comments(was.comments)
 		put_new(was.new)
-		put_edits(was.edits)
 		put_prompt(was.prompt)
+		put_edits(was.edits)
 		if not failed then
 			local cursor = text(was.cursor, MOST_NAME)
 			if cursor ~= nil and string.match(cursor, "^[igp]:") ~= nil then
@@ -260,7 +363,7 @@ function memory.restore(was, failed)
 			end
 		end
 	end
-	M.stood = stood_of(texts())
+	M.stood = stood_of(fit(texts()))
 	return true
 end
 
@@ -296,13 +399,15 @@ end
 -- --- Leaving it -----------------------------------------------------------------------------------
 
 -- Told as every way into the page is done (an event, an answer, a message of a topic): puts back what is
--- left to be put back and leaves the package as the state stands now. The reply, or nil.
+-- left to be put back and leaves the package as the state stands now, where it is not what was left last
+-- (the places at once, the words when they stand still). The reply, or nil.
 function memory.leave()
 	if not S.remembered then
 		return nil
 	end
 	local reply = settle()
-	local now = texts()
+	panel.settle_pull()
+	local now = fit(texts())
 	local stood = stood_of(now)
 	-- (Words are being written where a place has others than it had; one that has lost its words is not.)
 	local writing = false
@@ -313,7 +418,12 @@ function memory.leave()
 		end
 	end
 	M.stood = stood
-	kept.keep(package(now), writing and QUIET or nil)
+	local value = package(now)
+	if M.known and same(value, M.value) then
+		return reply
+	end
+	M.known, M.value = true, value
+	kept.keep(value, writing and QUIET or nil)
 	return reply
 end
 

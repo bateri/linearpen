@@ -52,6 +52,44 @@ and never to Linear: the file of the issue handed to an agent, under `work/` (se
 puts away again when it is older than 14 days, and `prefs.json`, four words and a width (`0600`), which
 `start` and `panel_width` keep and `boot` tells.
 
+## What the page leaves for itself
+
+Two more calls are made by the page and answered by the program's library, not by the program's own
+code (which never sees them): `pencere.kept` (once, when the page opens: what the page before it left)
+and `pencere.keep` (after every way into the page, with what it holds). The terminal may start the page
+again while the program runs on (after an update, or when the pane moves to another computer), and a
+page begins with nothing; this is how it has what the person had. The library holds the one value for as
+long as the program runs and writes nothing to disk. A program whose library does not know the pair
+answers `not-found`, and the page then leaves nothing. The page shows its first screen until both `boot`
+and `pencere.kept` have answered, and listens for the lists only after.
+
+The value is one object, and each member is left out where there is nothing to say:
+
+- `open`: the issue that was open, `{ "id": "issue-412", "pull": { "url": "https://github.com/acme/api/pull/231", "number": 231 } }`;
+  `pull` is the pull request shown in the place of the issue, and is put back only where the issue tells
+  it has it.
+- `project`: the id of the project open beside the list of projects.
+- `cursor`: the key of the line the cursor was on (`i:issue-412`, `g:` for a group, `p:` for a project).
+- `before`: `{ "kind": "mine", "id": null }`, the list a search was made from (Esc goes back to it).
+- `back`: `{ "id": "p-billing", "name": "Billing v2", "words": "Bill" }`, the project whose issues were
+  gone to from the list of projects, and the words that list was narrowed by.
+- `comments`: `[["issue-412", "Half a thought"]]`, the comments written and not sent, by issue.
+- `new`: `{ "title": "...", "about": "...", "draft": "5c1c2a58-..." }`, the draft of a new issue and its
+  id (`new_options`' `draft`), so that a `create` sent again after a restart is sent under the id the
+  first was, which cannot make a second issue.
+- `edits`: `[{ "issue": "issue-412", "target": "description", "base": "...", "words": "..." }]`, the
+  words of the edit of a description or of a comment begun and not saved, with the text the edit began
+  from (they are put back only where Linear holds that text still).
+- `prompt`: `{ "issue": "issue-412", "words": "..." }`, the words for an agent.
+
+What the program holds itself is not in it: the words of the filter (`view`), the groups folded
+(`boot`'s `closed`), the list shown and its filters. Putting the value back only reads: nothing is sent
+again, no form is opened (the words are there when the person opens it), and what asks the person
+(the palette, a question) or was sent is not put back. After the page failed and was shown again
+(`failed` in the answer) the words are put back and the places are not, and are left empty. The words
+of all the places together are at most 150 000 bytes (a message of the wire is a megabyte); a place that
+does not fit is not left, whole.
+
 ## Calls
 
 ### `boot`

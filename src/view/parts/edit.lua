@@ -27,8 +27,8 @@ local MOST = 100000
 -- `reveal` is the issue whose field was just made, which the room the issue is read in is scrolled to
 -- show once it is laid out (`settle`).
 -- `asked` numbers the menu that asks before words are let go (a pick of an older one is not one).
--- `left` is what the page began again with, the words of an edit that was open (`{ target, base, words }`,
--- by issue), until the person begins an edit of that issue again.
+-- `left` is what the page began again with, the words of an edit that was open (`{ base, words }`, by issue
+-- and by what is edited), until the person begins that edit of that issue again.
 local E = { open = {}, failed = {}, drafts = {}, drawn = nil, loading = nil, seen = {}, serial = 0, reveal = nil, asked = 0, left = {} }
 edit.state = E
 
@@ -142,7 +142,7 @@ local function words_for(id)
 end
 
 -- The words of the edits that hold what Linear does not, as a list of `{ issue, target, base, words }` (in
--- the order of the issues), for the page to leave with its program (`memory.lua`): what the edit began
+-- the order of the issues and what they are of), for the page to leave with its program (`memory.lua`): what the edit began
 -- from goes with them, so that they are put back only where Linear holds it still. An edit being saved
 -- has none: they are Linear's when it says so.
 function edit.words()
@@ -157,14 +157,20 @@ function edit.words()
 			end
 		end
 	end
-	for id, was in E.left do
+	for id, targets in E.left do
 		local open = E.open[id]
-		if open == nil or open.status ~= "ready" then
-			out[#out + 1] = { issue = id, target = was.target, base = was.base, words = was.words }
+		for target, was in targets do
+			-- (An edit of the same words that is begun has them: they come from it, or are let go.)
+			if open == nil or open.status ~= "ready" or open.target ~= target then
+				out[#out + 1] = { issue = id, target = target, base = was.base, words = was.words }
+			end
 		end
 	end
 	table.sort(out, function(a, c)
-		return a.issue < c.issue
+		if a.issue ~= c.issue then
+			return a.issue < c.issue
+		end
+		return a.target < c.target
 	end)
 	return out
 end
@@ -172,7 +178,9 @@ end
 -- The words of an edit of the issue `id` as they were left, to put in the edit of it that the person
 -- begins next: the edit is not begun.
 function edit.put(id, target, base, words)
-	E.left[id] = { target = target, base = base, words = words }
+	local targets = E.left[id] or {}
+	targets[target] = { base = base, words = words }
+	E.left[id] = targets
 end
 
 -- The key of the files that go at the end of the description of the issue `id` (`attach.lua`'s).
@@ -229,10 +237,17 @@ function edit.begin(id, target)
 		open.status, open.base = "ready", result.text
 		E.drafts[id] = result.text
 		-- (The words the page began again with, of the same edit of text Linear still holds as it was.)
-		local was = E.left[id]
-		E.left[id] = nil
-		if was ~= nil and was.target == target and was.base == result.text then
-			E.drafts[id] = was.words
+		-- (The words of another edit of the issue, of the comment where this is of the description, stay.)
+		local targets = E.left[id]
+		local was = targets ~= nil and targets[target] or nil
+		if was ~= nil then
+			targets[target] = nil
+			if next(targets) == nil then
+				E.left[id] = nil
+			end
+			if was.base == result.text then
+				E.drafts[id] = was.words
+			end
 		end
 		E.reveal = id
 		-- The field has the keyboard where its issue is the one open.
