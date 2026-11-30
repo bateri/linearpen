@@ -309,7 +309,16 @@ local function filter_box(width)
 		trail[#trail + 1] = b.text(words):text_size(SIZE.small):color("dim"):no_shrink()
 	end
 	if F.value ~= "" then
-		trail[#trail + 1] = u:icon_button("filter-clear", { icon = "close", label = "Clear the filter", keys = "escape" })
+		-- (As tall as the room inside the field. Where a border takes room in a box, the field's own border
+		-- leaves a point less above and below than a control is tall, and a button of a control's size
+		-- made the field, and the head with it, two points taller while words were in it.)
+		local side = kit.has("layout.border_box") and u.theme.size.control - 2 or nil
+		trail[#trail + 1] = u:icon_button("filter-clear", {
+			icon = "close",
+			label = "Clear the filter",
+			keys = "escape",
+			size = side,
+		})
 	elseif not head.typing() then
 		trail[#trail + 1] = u:kbd(commands.first("filter"), { quiet = true })
 	end
