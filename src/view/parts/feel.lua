@@ -129,7 +129,9 @@ end
 
 -- The topic's agents changed from `before` to `now` (`working`, by the Linear id of the issue): a sound
 -- where one that was at work has stopped. Not for the first that are told, nor for an agent found
--- stopped already (the pen began again, or found another pen's), nor again for one within
+-- stopped already (the pen began again, or found another pen's), nor for a mark that came to another
+-- agent's pane (the one that had it ended, and the other may have stopped long ago: `pane` says whose
+-- it is, and a program that tells none is one agent throughout), nor again for one within
 -- `STOPPED_AGAIN` seconds of `at` (the clock of `render`).
 function feel.agents(before, now, at)
 	if now == nil then
@@ -146,7 +148,7 @@ function feel.agents(before, now, at)
 	local stopped = false
 	for id, working in now do
 		local was = before[id]
-		if working.idle == true and was ~= nil and was.idle ~= true then
+		if working.idle == true and was ~= nil and was.idle ~= true and was.pane == working.pane then
 			local last = F.stopped[id]
 			if last == nil or at - last >= STOPPED_AGAIN then
 				F.stopped[id] = at

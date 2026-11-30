@@ -184,6 +184,10 @@ struct Held {
     agent: &'static str,
     ids: Vec<String>,
     context: Option<PathBuf>,
+    /// The pane had written nothing for a while when it was last looked at (or found), whether an
+    /// issue carries its mark or not: an issue whose mark comes to it takes this with it, and is not
+    /// told at work until the next look and then stopped.
+    idle: bool,
 }
 
 #[derive(Debug)]
@@ -256,7 +260,8 @@ impl State {
     /// The pane `pane` has ended: its file may be put away, and each issue whose mark was its own
     /// takes the mark of another pane that is still on and was given it too, or loses its mark. (The
     /// mark of an issue is the last pane it was given to; when that one ends first, the issue is not
-    /// left without one while the other agent still works on it.)
+    /// left without one while the other agent still works on it.) The mark says of the other agent
+    /// what the last look at its pane said: one that stopped long ago has stopped, from the first.
     fn pane_ended(&mut self, pane: &str) {
         self.held.retain(|held| held.pane != pane);
         let marked: Vec<String> = self
@@ -271,7 +276,7 @@ impl State {
                     let working = Working {
                         agent: other.agent,
                         pane: other.pane.clone(),
-                        idle: false,
+                        idle: other.idle,
                     };
                     self.working.insert(id, working);
                 }
@@ -337,6 +342,7 @@ impl State {
                 agent,
                 ids: vec![id.clone()],
                 context: None,
+                idle: *idle,
             });
         }
         found.into_iter().map(|(pane, _, _, _)| pane).collect()
@@ -704,11 +710,18 @@ fn look_at_panes(shared: &Shared, runner: &dyn Runner, every: Duration) {
         {
             let mut state = shared.lock();
             let mut changed = false;
+            let silent = |pane: &str| {
+                seen.as_ref()
+                    .and_then(|seen| seen.get(pane))
+                    .is_some_and(|at| bateri::idle(*at, now))
+            };
+            // (Every pane that is watched, not only those an issue carries the mark of: a mark that
+            // comes to another pane says what was seen of that one.)
+            for held in &mut state.held {
+                held.idle = silent(&held.pane);
+            }
             for working in state.working.values_mut() {
-                let idle = seen
-                    .as_ref()
-                    .and_then(|seen| seen.get(&working.pane))
-                    .is_some_and(|at| bateri::idle(*at, now));
+                let idle = silent(&working.pane);
                 if working.idle != idle {
                     working.idle = idle;
                     changed = true;
@@ -984,6 +997,7 @@ impl Session {
                 agent,
                 ids: ids.to_vec(),
                 context: Some(context.to_path_buf()),
+                idle: false,
             });
             self.shared.changed(&mut state);
         }
@@ -1621,7 +1635,25 @@ mod tests {
                 agent,
                 ids: vec!["issue-412".to_owned()],
                 context: Some(PathBuf::from(format!("/runs/{pane}/issues.md"))),
+                idle: false,
             });
+        }
+    }
+
+    #[test]
+    fn a_mark_that_comes_to_another_pane_says_what_was_last_seen_of_that_pane() {
+        for seen_silent in [true, false] {
+            let session = session();
+            given_twice(&session);
+            let mut state = session.shared.lock();
+            // The last look at the panes: p9, which does not have the mark, was silent or was not.
+            for held in &mut state.held {
+                held.idle = held.pane == "p9" && seen_silent;
+            }
+            assert!(!state.working["issue-412"].idle);
+            state.pane_ended("p10");
+            let working = &state.working["issue-412"];
+            assert_eq!((working.pane.as_str(), working.idle), ("p9", seen_silent));
         }
     }
 
@@ -1938,6 +1970,7 @@ mod tests {
             agent: "Codex",
             ids: vec!["b".to_owned()],
             context: Some(PathBuf::from("/runs/p5/issues.md")),
+            idle: false,
         });
         state.details.insert(
             "c".to_owned(),
@@ -2037,6 +2070,7 @@ mod tests {
             agent: "Codex",
             ids: vec!["b".to_owned()],
             context: None,
+            idle: false,
         });
         // The pane found for a has been silent for a minute: stopped, with no look at it yet. Another
         // found for b, silent for long, does not have b's mark: that one is as it was.
@@ -2047,6 +2081,10 @@ mod tests {
         assert_eq!(state.adopt(&terminals, now), ["p41", "p43"]);
         assert!(idle(&state, "a"));
         assert!(!idle(&state, "b"));
+        // The pane that has b's mark ends: the mark is the other's, stopped as it was found.
+        state.pane_ended("p5");
+        assert_eq!(state.working["b"].pane, "p43");
+        assert!(idle(&state, "b"));
         drop(state);
         // One that wrote a second ago, and one the list tells no time of, are at work.
         for ago in [Some(1.0), None] {

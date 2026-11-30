@@ -376,6 +376,9 @@ pub struct WorkingMessage {
     pub agent: &'static str,
     /// Its pane has written nothing for a while: the agent is done, or waits for the person.
     pub idle: bool,
+    /// bateri's id of the pane the mark is of (`p41`): a mark that comes to another pane is another
+    /// agent's, and the page does not take it for this one stopping.
+    pub pane: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -661,6 +664,7 @@ pub fn snapshot(state: &State) -> Snapshot {
                     WorkingMessage {
                         agent: working.agent,
                         idle: working.idle,
+                        pane: working.pane.clone(),
                     },
                 )
             })

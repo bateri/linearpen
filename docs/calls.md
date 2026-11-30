@@ -915,7 +915,7 @@ the lists came, asking failed). The same value `view` answers with.
       ] }
   ],
   "updated": 1762870000, "organization": "Acme", "person": "Ada",
-  "working": { "issue-412": { "agent": "Claude", "idle": false } }
+  "working": { "issue-412": { "agent": "Claude", "idle": false, "pane": "p41" } }
 }
 ```
 
@@ -1018,4 +1018,11 @@ the lists came, asking failed). The same value `view` answers with.
   stopped and never takes the mark away, which goes when the pane ends. `idle` goes back to false
   when the pane writes again. A pane found in bateri's list is told with the `idle` that list says of
   it, from the first telling: an agent that had stopped before the pen found it is never told at work
-  and then stopped (which is what the page sounds for).
+  and then stopped (which is what the page sounds for). `pane` is bateri's id of the pane the mark is
+  of (`p41`). Where an issue has two agents and the pane of the one that has its mark ends, the mark
+  comes to the other with another `pane` and with the `idle` the last look said of that pane (every
+  pane watched is looked at, not only those a mark is of). The page sounds for an agent that stops
+  only where `idle` turns true with `pane` as it was: a mark that came to an agent that had stopped
+  long ago is nobody stopping now. The page only compares `pane`, and names no pane to the program
+  (`go_to_agent`); a page told none (a program from before it) takes the mark as one agent's
+  throughout.

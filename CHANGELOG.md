@@ -9,8 +9,8 @@
   what you typed again, so you can see it and clear it.
 - **Folded groups stay as you left them.** After the terminal was restarted with linearpen still
   running, folding one group put the others back as they were at first.
-- **No sound for an agent that had already stopped.** Opening linearpen played the sound of an agent
-  stopping for agents that had stopped long before.
+- **No sound for an agent that had already stopped.** Opening linearpen, or closing one of two
+  agents on an issue, played the sound of an agent stopping for one that had stopped long before.
 
 ## [0.8.1] - 2026-11-26
 

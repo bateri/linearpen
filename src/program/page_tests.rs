@@ -2847,6 +2847,8 @@ pub(crate) struct Hands {
     ls_free: Mutex<Option<usize>>,
     /// How many of `bateri ls` were answered.
     ls_answered: Mutex<usize>,
+    /// The panes that have ended while the others go on (`end_pane`).
+    ended_panes: Mutex<Vec<String>>,
 }
 
 impl Hands {
@@ -2860,7 +2862,13 @@ impl Hands {
             focus_says: Mutex::new(None),
             ls_free: Mutex::new(None),
             ls_answered: Mutex::new(0),
+            ended_panes: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The pane `pane` ends, and no other.
+    pub(crate) fn end_pane(&self, pane: &str) {
+        self.ended_panes.lock().unwrap().push(pane.to_owned());
     }
 
     /// From now on `bateri ls` is answered `free` times more, and then held until `let_ls_go`: bateri
@@ -2952,7 +2960,10 @@ impl crate::work::runner::Runner for Hands {
         let first = args.first().map(String::as_str);
         match (program, first) {
             ("bateri", Some("wait")) => {
-                while !*self.ended.lock().unwrap() {
+                let pane = args.get(1).cloned().unwrap_or_default();
+                while !*self.ended.lock().unwrap()
+                    && !self.ended_panes.lock().unwrap().contains(&pane)
+                {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 said(true, "", "")
@@ -11545,6 +11556,50 @@ fn an_agent_found_stopped_is_told_stopped_before_its_pane_is_looked_at_and_is_no
         said(&page)
     );
     assert!(page.sounds().is_empty(), "{:?}", page.sounds().len());
+}
+
+#[test]
+#[ignore = "opens the kit's interpreter: make test-page"]
+fn the_mark_that_passes_to_an_agent_that_had_stopped_says_so_at_once_and_is_not_heard() {
+    let linear = Canned::new(Mode::Fine);
+    let rig = rig_polling(&linear, true, &["claude"], Duration::from_millis(20));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    // Two agents on one issue: the one started last has its mark and writes (a time ahead of the
+    // clock is never silence, however long the test takes); the other has been silent for long.
+    let pane = |id: &str, started: u64, wrote: f64| {
+        serde_json::json!({ "id": id, "state": "running", "activity": "running",
+            "program": "claude", "exit": null, "output_at": wrote, "started": started,
+            "label": "ACM-412" })
+    };
+    let list = serde_json::json!({ "terminals": [
+        pane("p40", 100, now - 600.0),
+        pane("p41", 200, now + 3600.0),
+    ] });
+    rig.hands.set_ls(&list.to_string());
+    let mut page = open(&rig.session, WIDE, None, "ACM-412").expect("the page opens");
+    let stopped = |page: &Page| page.bounds("agent-idle:issue-412").is_some();
+    page.wait_for(WITHIN, |page| page.says("Go to Claude"))
+        .unwrap_or_else(|why| panic!("the mark: {why:?}: {}", said(&page)));
+    assert!(!stopped(&page), "the one at work has it: {}", said(&page));
+    // The pane of the one at work ends: the mark is the other's, which stopped long ago. It says so
+    // from the first, and nobody stopped now: nothing is heard, at once or when its pane is looked at.
+    rig.hands.end_pane("p41");
+    page.wait_for(WITHIN, stopped)
+        .unwrap_or_else(|why| panic!("the other has the mark: {why:?}: {}", said(&page)));
+    let looked = rig.hands.ls_answered();
+    page.wait_for(WITHIN, |_| rig.hands.ls_answered() >= looked + 2)
+        .unwrap_or_else(|why| panic!("its pane is looked at: {why:?}: {:?}", rig.hands.asked()));
+    page.advance(0.5).expect("a moment");
+    assert!(
+        page.says("Go to Claude") && stopped(&page),
+        "{}",
+        said(&page)
+    );
+    assert!(page.sounds().is_empty(), "{:?}", page.sounds().len());
+    rig.hands.end();
 }
 
 #[test]
